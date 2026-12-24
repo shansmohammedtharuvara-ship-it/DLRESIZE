@@ -33,9 +33,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -67,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.processing.ImageIoUtil
 import com.example.processing.PdfConverter
+import com.example.processing.UtilityToolType
 import com.example.ui.components.AmbientStudioHeader
 import com.example.ui.components.PickImageWorkspace
 import com.example.ui.theme.LocalStudioTokens
@@ -90,7 +96,9 @@ fun PdfToJpgScreen(
     onSharePage: (Int) -> Unit,
     onOpenPreview: (Int?) -> Unit,
     onSendToPhotoEditing: (Int) -> Unit,
+    onSendToPhotoResizer: (Int) -> Unit,
     onSendToSignatureCrop: (Int) -> Unit,
+    onOpenUtilityTool: (UtilityToolType) -> Unit,
     onReset: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -388,8 +396,19 @@ fun PdfToJpgScreen(
                         onDownload = { onDownloadPage(page.pageIndex) },
                         onShare = { onSharePage(page.pageIndex) },
                         onEditPhoto = { onSendToPhotoEditing(page.pageIndex) },
+                        onResizePhoto = { onSendToPhotoResizer(page.pageIndex) },
                         onCropSig = { onSendToSignatureCrop(page.pageIndex) }
                     )
+                }
+
+                // New feature section placed strictly on the PDF to JPG result screen after successful conversion
+                if (convertedCount > 0) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        PdfResultMoreToolsSection(
+                            convertedCount = convertedCount,
+                            onOpenTool = onOpenUtilityTool
+                        )
+                    }
                 }
             }
 
@@ -450,11 +469,214 @@ fun PdfToJpgScreen(
                 onOpenPreview(null)
                 onSendToPhotoEditing(previewPage.pageIndex)
             },
+            onResizePhoto = {
+                onOpenPreview(null)
+                onSendToPhotoResizer(previewPage.pageIndex)
+            },
             onCropSig = {
                 onOpenPreview(null)
                 onSendToSignatureCrop(previewPage.pageIndex)
             }
         )
+    }
+}
+
+@Composable
+private fun PdfResultMoreToolsSection(
+    convertedCount: Int,
+    onOpenTool: (UtilityToolType) -> Unit
+) {
+    val tokens = LocalStudioTokens.current
+    val tools = remember {
+        listOf(
+            UtilityToolType.JPG_TO_PDF to Icons.Default.PictureAsPdf,
+            UtilityToolType.COMPRESS_JPG to Icons.Default.Compress,
+            UtilityToolType.RESIZE_IMAGE to Icons.Default.PhotoSizeSelectLarge,
+            UtilityToolType.IMAGE_TO_PNG to Icons.Default.Image,
+            UtilityToolType.MERGE_IMAGES to Icons.Default.MergeType,
+            UtilityToolType.CROP_IMAGE to Icons.Default.Crop
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "More Image & PDF Tools",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Use your $convertedCount converted JPG page${if (convertedCount == 1) "" else "s"} without losing results",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "7 Tools",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+
+        tools.chunked(2).forEach { rowTools ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                rowTools.forEach { (tool, icon) ->
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                            .clickable { onOpenTool(tool) }
+                            .testTag("pdf_result_tool_${tool.name.lowercase()}"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = tokens.cardSurface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = tool.title,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(tokens.cardSurfaceElevated)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = tool.badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = tool.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = tool.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Featured Free Crop card (touch-drag corners, edges & move freely — exact video workflow)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .border(
+                    width = 1.5.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(20.dp)
+                )
+                .clickable { onOpenTool(UtilityToolType.FREE_CROP) }
+                .testTag("pdf_result_tool_free_crop"),
+            shape = RoundedCornerShape(20.dp),
+            color = tokens.cardSurface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CropFree,
+                        contentDescription = "Free Crop",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = UtilityToolType.FREE_CROP.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Touch-drag corners, edges & move freely with live ratio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "FREE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -467,6 +689,7 @@ private fun PdfPageCard(
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onEditPhoto: () -> Unit,
+    onResizePhoto: () -> Unit,
     onCropSig: () -> Unit
 ) {
     val tokens = LocalStudioTokens.current
@@ -607,6 +830,19 @@ private fun PdfPageCard(
                             Text("Sign", style = MaterialTheme.typography.labelSmall)
                         }
                     }
+                    FilledTonalButton(
+                        onClick = onResizePhoto,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("pdf_page_resize_${page.pageIndex}"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoSizeSelectLarge, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Resize (420 × 525)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 PdfPageStatus.FAILED -> {
                     Text(
@@ -644,6 +880,7 @@ private fun PdfPageFullPreviewDialog(
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onEditPhoto: () -> Unit,
+    onResizePhoto: () -> Unit,
     onCropSig: () -> Unit
 ) {
     val tokens = LocalStudioTokens.current
@@ -739,7 +976,7 @@ private fun PdfPageFullPreviewDialog(
                     ) {
                         FilledTonalButton(
                             onClick = onEditPhoto,
-                            modifier = Modifier.weight(1f).height(44.dp),
+                            modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -748,13 +985,25 @@ private fun PdfPageFullPreviewDialog(
                         }
                         FilledTonalButton(
                             onClick = onCropSig,
-                            modifier = Modifier.weight(1f).height(44.dp),
+                            modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Signature Crop")
                         }
+                    }
+                    FilledTonalButton(
+                        onClick = onResizePhoto,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("pdf_preview_send_to_resizer"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoSizeSelectLarge, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Send to Photo Resizer (420 × 525 px)", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

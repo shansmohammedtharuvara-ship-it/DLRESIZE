@@ -26,12 +26,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +63,7 @@ fun PhotoResizerScreen(
     onPickUri: (android.net.Uri) -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
+    onSendToPhotoEditing: () -> Unit,
     onReset: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -196,7 +199,8 @@ fun PhotoResizerScreen(
                         Text(
                             text = "Exported as ${state.exportFileName} (JPEG)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
                         )
                     }
                     if (state.errorMessage != null) {
@@ -264,6 +268,26 @@ fun PhotoResizerScreen(
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Text("Choose Another Photo")
+                    }
+                    FilledTonalButton(
+                        onClick = onSendToPhotoEditing,
+                        enabled = (state.sourceBitmap ?: state.outputBitmap) != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("photo_resizer_send_to_editing"),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Send to Photo Editing (BG & Crop)",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

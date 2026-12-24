@@ -21,11 +21,13 @@ import com.example.processing.EnhancementParams
 import com.example.processing.ExactSizeCompressor
 import com.example.processing.ImageEnhancer
 import com.example.processing.ImageIoUtil
+import com.example.processing.ImageUtilityEngine
 import com.example.processing.NormalizedCropRect
 import com.example.processing.PassportFramingDetector
 import com.example.processing.PdfConversionOutcome
 import com.example.processing.PdfConverter
 import com.example.processing.SignatureProcessor
+import com.example.processing.UtilityToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -162,6 +164,31 @@ data class SignatureCropState(
     val savedUri: Uri? = null
 )
 
+data class UtilityToolState(
+    val tool: UtilityToolType = UtilityToolType.COMPRESS_JPG,
+    val sourceImages: List<Bitmap> = emptyList(),
+    val previewBitmap: Bitmap? = null,
+    val outputBytes: ByteArray? = null,
+    val outputFile: File? = null,
+    val outputFileName: String? = null,
+    val outputMimeType: String = ImageIoUtil.MIME_JPEG,
+    val outputWidthPx: Int = 0,
+    val outputHeightPx: Int = 0,
+    val outputSizeBytes: Int = 0,
+    val originalSizeBytes: Int = 0,
+    val jpegQuality: Int = 82,
+    val targetWidthPx: Int = 420,
+    val targetHeightPx: Int = 525,
+    val lockAspectRatio: Boolean = true,
+    val mergeVertical: Boolean = true,
+    val mergeSpacingPx: Int = 16,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+    val lockedCropAspect: Float? = null,
+    val originalCropBaseBitmap: Bitmap? = null,
+    val isProcessing: Boolean = false,
+    val errorMessage: String? = null
+)
+
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AppDatabase.getInstance(application)
@@ -212,6 +239,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _pdfToJpg = MutableStateFlow(PdfToJpgState())
     val pdfToJpg: StateFlow<PdfToJpgState> = _pdfToJpg.asStateFlow()
+
+    private val _utilityTool = MutableStateFlow(UtilityToolState())
+    val utilityTool: StateFlow<UtilityToolState> = _utilityTool.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -723,6 +753,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    fun sendPdfPageToPhotoResizer(pageIndex: Int): Boolean {
+        val bmp = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex }?.convertedBitmap ?: return false
+        viewModelScope.launch {
+            _photoResizer.value = SimpleResizeState(
+                isProcessing = true,
+                statusMessage = "Resizing PDF page ${pageIndex + 1} to 420 × 525 px (< 19 KB)…"
+            )
+            processPhotoResize(bmp)
+        }
+        return true
+    }
+
     fun sendPdfPageToSignatureCrop(pageIndex: Int): Boolean {
         val bmp = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex }?.convertedBitmap ?: return false
         viewModelScope.launch {
@@ -884,6 +926,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         shareFileWithFeedback(file, "Share Resized Photo (JPEG)")
+    }
+
+    fun sendCurrentPhotoToPhotoEditing(): Boolean {
+        val bmp = _photoResizer.value.sourceBitmap ?: _photoResizer.value.outputBitmap ?: return false
+        viewModelScope.launch {
+            processDecodedForWorkbench(bmp, isPassportMode = false)
+        }
+        return true
     }
 
     fun resetPhotoResizer() {
@@ -1807,6 +1857,517 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (!ok) {
                 postMessage("Sharing logs is unavailable on this device.")
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // PDF to JPG Result Screen: 6 On-Device Utility Tools
+    // Reads converted pages without modifying _pdfToJpg state.
+    // ------------------------------------------------------------------
+    fun openUtilityToolFromPdfResults(tool: UtilityToolType): Boolean {
+        val readyPages = _pdfToJpg.value.pages.filter {
+            it.status == PdfPageStatus.READY && it.convertedBitmap != null
+        }
+        if (readyPages.isEmpty()) {
+            postMessage("Convert at least one PDF page to JPG first.")
+            return false
+        }
+        val bitmaps = when (tool) {
+            UtilityToolType.JPG_TO_PDF, UtilityToolType.MERGE_IMAGES ->
+                readyPages.mapNotNull { it.convertedBitmap }
+            else ->
+                listOfNotNull(readyPages.first().convertedBitmap)
+        }
+        if (bitmaps.isEmpty()) {
+            postMessage("No converted JPG image available.")
+            return false
+        }
+        val firstPage = readyPages.first()
+        val firstBmp = bitmaps.first()
+        val origSize = firstPage.jpegBytes?.size ?: 0
+        _utilityTool.value = UtilityToolState(
+            tool = tool,
+            sourceImages = bitmaps,
+            previewBitmap = firstBmp,
+            originalSizeBytes = origSize,
+            jpegQuality = 80,
+            targetWidthPx = firstBmp.width.coerceIn(16, 4096),
+            targetHeightPx = firstBmp.height.coerceIn(16, 4096),
+            lockAspectRatio = true,
+            mergeVertical = true,
+            mergeSpacingPx = 16,
+            cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+            lockedCropAspect = null,
+            originalCropBaseBitmap = firstBmp,
+            isProcessing = true
+        )
+        recomputeUtilityOutput()
+        return true
+    }
+
+    fun addImagesToUtilityTool(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _utilityTool.update { it.copy(isProcessing = true, errorMessage = null) }
+            val decodedList = mutableListOf<Bitmap>()
+            for (uri in uris) {
+                val bmp = ImageIoUtil.decodeBitmapFromUri(getApplication(), uri, maxDimension = 1800)
+                if (bmp != null) decodedList.add(bmp)
+            }
+            if (decodedList.isEmpty()) {
+                _utilityTool.update {
+                    it.copy(isProcessing = false, errorMessage = "Could not decode selected image(s).")
+                }
+                return@launch
+            }
+            _utilityTool.update { st ->
+                st.copy(sourceImages = st.sourceImages + decodedList)
+            }
+            recomputeUtilityOutput()
+        }
+    }
+
+    fun removeUtilitySourceImage(index: Int) {
+        val current = _utilityTool.value.sourceImages
+        if (current.size <= 1 || index !in current.indices) {
+            postMessage("At least one image must remain.")
+            return
+        }
+        _utilityTool.update { st ->
+            st.copy(
+                sourceImages = st.sourceImages.filterIndexed { i, _ -> i != index },
+                isProcessing = true,
+                errorMessage = null
+            )
+        }
+        recomputeUtilityOutput()
+    }
+
+    fun updateUtilityQuality(quality: Int) {
+        val clamped = quality.coerceIn(10, 100)
+        _utilityTool.update { it.copy(jpegQuality = clamped, isProcessing = true, errorMessage = null) }
+        recomputeUtilityOutput()
+    }
+
+    fun compressUtilityToTargetKb(targetKb: Int) {
+        val src = _utilityTool.value.sourceImages.firstOrNull() ?: return
+        val maxBytes = (targetKb.coerceAtLeast(10)) * 1024
+        viewModelScope.launch {
+            _utilityTool.update { it.copy(isProcessing = true, errorMessage = null) }
+            val outcome = withContext(Dispatchers.Default) {
+                ExactSizeCompressor.compressStrictlyUnderLimit(
+                    bitmap = ImageIoUtil.flattenToSolidBackground(src, Color.WHITE),
+                    maxBytesExclusive = maxBytes,
+                    minQuality = 5,
+                    maxQuality = 95
+                )
+            }
+            when (outcome) {
+                is CompressionResult.Success -> {
+                    val fileName = ImageIoUtil.buildUniqueJpegFileName("DLResize_Compressed_${targetKb}KB")
+                    val tempFile = withContext(Dispatchers.IO) {
+                        ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, outcome.bytes)
+                    }
+                    _utilityTool.update {
+                        it.copy(
+                            previewBitmap = outcome.previewBitmap,
+                            outputBytes = outcome.bytes,
+                            outputFile = tempFile,
+                            outputFileName = fileName,
+                            outputMimeType = ImageIoUtil.MIME_JPEG,
+                            outputWidthPx = outcome.widthPx,
+                            outputHeightPx = outcome.heightPx,
+                            outputSizeBytes = outcome.sizeBytes,
+                            jpegQuality = outcome.qualityUsed,
+                            isProcessing = false,
+                            errorMessage = null
+                        )
+                    }
+                    postMessage("Compressed to ${ImageIoUtil.formatKb(outcome.sizeBytes)} (Q${outcome.qualityUsed})")
+                }
+                is CompressionResult.Failure -> {
+                    _utilityTool.update {
+                        it.copy(
+                            isProcessing = false,
+                            errorMessage = "Could not compress below $targetKb KB without losing readability. Try a higher limit or Resize Image first."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyUtilityResize(widthPx: Int, heightPx: Int) {
+        val w = widthPx.coerceIn(16, 4096)
+        val h = heightPx.coerceIn(16, 4096)
+        _utilityTool.update {
+            it.copy(targetWidthPx = w, targetHeightPx = h, isProcessing = true, errorMessage = null)
+        }
+        recomputeUtilityOutput()
+    }
+
+    fun toggleUtilityLockAspect(locked: Boolean) {
+        _utilityTool.update { it.copy(lockAspectRatio = locked) }
+    }
+
+    fun toggleUtilityMergeVertical(vertical: Boolean) {
+        _utilityTool.update { it.copy(mergeVertical = vertical, isProcessing = true, errorMessage = null) }
+        recomputeUtilityOutput()
+    }
+
+    fun updateUtilityMergeSpacing(spacingPx: Int) {
+        _utilityTool.update {
+            it.copy(mergeSpacingPx = spacingPx.coerceIn(0, 120), isProcessing = true, errorMessage = null)
+        }
+        recomputeUtilityOutput()
+    }
+
+    fun updateUtilityCropRect(rect: NormalizedCropRect) {
+        val safeLeft = rect.left.coerceIn(0f, 0.90f)
+        val safeTop = rect.top.coerceIn(0f, 0.90f)
+        val safeRect = NormalizedCropRect(
+            left = safeLeft,
+            top = safeTop,
+            right = rect.right.coerceIn((safeLeft + 0.08f).coerceAtMost(1f), 1f),
+            bottom = rect.bottom.coerceIn((safeTop + 0.08f).coerceAtMost(1f), 1f)
+        )
+        _utilityTool.update { it.copy(cropRect = safeRect, errorMessage = null) }
+        recomputeUtilityOutput()
+    }
+
+    /** Zero-flicker update while user drags corners/edges/inside box on FreeCropCanvas. */
+    fun updateUtilityCropRectLive(rect: NormalizedCropRect) {
+        val safeLeft = rect.left.coerceIn(0f, 0.90f)
+        val safeTop = rect.top.coerceIn(0f, 0.90f)
+        val safeRect = NormalizedCropRect(
+            left = safeLeft,
+            top = safeTop,
+            right = rect.right.coerceIn((safeLeft + 0.08f).coerceAtMost(1f), 1f),
+            bottom = rect.bottom.coerceIn((safeTop + 0.08f).coerceAtMost(1f), 1f)
+        )
+        _utilityTool.update { it.copy(cropRect = safeRect, isProcessing = false, errorMessage = null) }
+    }
+
+    fun commitUtilityCrop(rect: NormalizedCropRect) {
+        updateUtilityCropRectLive(rect)
+        recomputeUtilityOutput()
+    }
+
+    fun setUtilityCropAspect(ratio: Float?) {
+        val src = _utilityTool.value.sourceImages.firstOrNull() ?: return
+        val nextRect = if (ratio == null) {
+            _utilityTool.value.cropRect
+        } else {
+            ImageUtilityEngine.fitAspectCropRect(src.width, src.height, ratio)
+        }
+        _utilityTool.update {
+            it.copy(lockedCropAspect = ratio, cropRect = nextRect, isProcessing = false, errorMessage = null)
+        }
+        recomputeUtilityOutput()
+    }
+
+    fun rotateUtility90() {
+        val src = _utilityTool.value.sourceImages.firstOrNull() ?: return
+        viewModelScope.launch {
+            val rotated = withContext(Dispatchers.Default) {
+                ImageUtilityEngine.rotateBitmap90(src)
+            }
+            _utilityTool.update {
+                it.copy(
+                    sourceImages = listOf(rotated) + it.sourceImages.drop(1),
+                    cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                    lockedCropAspect = null,
+                    errorMessage = null
+                )
+            }
+            recomputeUtilityOutput()
+        }
+    }
+
+    fun flipUtilityHorizontal() {
+        val src = _utilityTool.value.sourceImages.firstOrNull() ?: return
+        viewModelScope.launch {
+            val flipped = withContext(Dispatchers.Default) {
+                ImageUtilityEngine.flipBitmapHorizontal(src)
+            }
+            _utilityTool.update {
+                it.copy(
+                    sourceImages = listOf(flipped) + it.sourceImages.drop(1),
+                    errorMessage = null
+                )
+            }
+            recomputeUtilityOutput()
+        }
+    }
+
+    fun flipUtilityVertical() {
+        val src = _utilityTool.value.sourceImages.firstOrNull() ?: return
+        viewModelScope.launch {
+            val flipped = withContext(Dispatchers.Default) {
+                ImageUtilityEngine.flipBitmapVertical(src)
+            }
+            _utilityTool.update {
+                it.copy(
+                    sourceImages = listOf(flipped) + it.sourceImages.drop(1),
+                    errorMessage = null
+                )
+            }
+            recomputeUtilityOutput()
+        }
+    }
+
+    fun resetUtilityCrop() {
+        val base = _utilityTool.value.originalCropBaseBitmap
+        _utilityTool.update {
+            it.copy(
+                sourceImages = if (base != null) listOf(base) + it.sourceImages.drop(1) else it.sourceImages,
+                cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                lockedCropAspect = null,
+                errorMessage = null
+            )
+        }
+        recomputeUtilityOutput()
+    }
+
+    fun rebuildUtilityPdf() {
+        _utilityTool.update { it.copy(isProcessing = true, errorMessage = null) }
+        recomputeUtilityOutput()
+    }
+
+    private fun recomputeUtilityOutput() {
+        val st = _utilityTool.value
+        val sources = st.sourceImages
+        if (sources.isEmpty()) {
+            _utilityTool.update { it.copy(isProcessing = false, errorMessage = "No source image available.") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                when (st.tool) {
+                    UtilityToolType.JPG_TO_PDF -> {
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName("DLResize_PDF")
+                            .removeSuffix(".jpg") + ".pdf"
+                        val outFile = File(repository.tempDir(), fileName)
+                        val result = ImageUtilityEngine.buildPdfFromBitmaps(sources, outFile)
+                        val bytes = withContext(Dispatchers.IO) { outFile.readBytes() }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = sources.first(),
+                                outputBytes = bytes,
+                                outputFile = result.file,
+                                outputFileName = fileName,
+                                outputMimeType = ImageUtilityEngine.MIME_PDF,
+                                outputWidthPx = sources.first().width,
+                                outputHeightPx = sources.first().height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    UtilityToolType.COMPRESS_JPG -> {
+                        val src = sources.first()
+                        val bytes = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.compressJpeg(src, st.jpegQuality)
+                        }
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName("DLResize_Compressed_Q${st.jpegQuality}")
+                        val outFile = withContext(Dispatchers.IO) {
+                            ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, bytes)
+                        }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = src,
+                                outputBytes = bytes,
+                                outputFile = outFile,
+                                outputFileName = fileName,
+                                outputMimeType = ImageIoUtil.MIME_JPEG,
+                                outputWidthPx = src.width,
+                                outputHeightPx = src.height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    UtilityToolType.RESIZE_IMAGE -> {
+                        val src = sources.first()
+                        val resized = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.resizeCustom(src, st.targetWidthPx, st.targetHeightPx)
+                        }
+                        val bytes = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.compressJpeg(resized, 92)
+                        }
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName(
+                            "DLResize_Resized_${resized.width}x${resized.height}"
+                        )
+                        val outFile = withContext(Dispatchers.IO) {
+                            ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, bytes)
+                        }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = resized,
+                                outputBytes = bytes,
+                                outputFile = outFile,
+                                outputFileName = fileName,
+                                outputMimeType = ImageIoUtil.MIME_JPEG,
+                                outputWidthPx = resized.width,
+                                outputHeightPx = resized.height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    UtilityToolType.IMAGE_TO_PNG -> {
+                        val src = sources.first()
+                        val bytes = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.encodePng(src)
+                        }
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName("DLResize_Converted")
+                            .removeSuffix(".jpg") + ".png"
+                        val outFile = withContext(Dispatchers.IO) {
+                            ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, bytes)
+                        }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = src,
+                                outputBytes = bytes,
+                                outputFile = outFile,
+                                outputFileName = fileName,
+                                outputMimeType = ImageUtilityEngine.MIME_PNG,
+                                outputWidthPx = src.width,
+                                outputHeightPx = src.height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    UtilityToolType.MERGE_IMAGES -> {
+                        val merged = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.mergeBitmaps(
+                                sources = sources,
+                                vertical = st.mergeVertical,
+                                spacingPx = st.mergeSpacingPx
+                            )
+                        }
+                        val bytes = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.compressJpeg(merged, 92)
+                        }
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName(
+                            "DLResize_Merged_${sources.size}p"
+                        )
+                        val outFile = withContext(Dispatchers.IO) {
+                            ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, bytes)
+                        }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = merged,
+                                outputBytes = bytes,
+                                outputFile = outFile,
+                                outputFileName = fileName,
+                                outputMimeType = ImageIoUtil.MIME_JPEG,
+                                outputWidthPx = merged.width,
+                                outputHeightPx = merged.height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+
+                    UtilityToolType.CROP_IMAGE, UtilityToolType.FREE_CROP -> {
+                        val src = sources.first()
+                        val cropped = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.cropNormalized(src, st.cropRect)
+                        }
+                        val bytes = withContext(Dispatchers.Default) {
+                            ImageUtilityEngine.compressJpeg(cropped, 92)
+                        }
+                        val fileName = ImageIoUtil.buildUniqueJpegFileName(
+                            "DLResize_Cropped_${cropped.width}x${cropped.height}"
+                        )
+                        val outFile = withContext(Dispatchers.IO) {
+                            ImageIoUtil.saveTempBytes(repository.tempDir(), fileName, bytes)
+                        }
+                        _utilityTool.update {
+                            it.copy(
+                                previewBitmap = cropped,
+                                outputBytes = bytes,
+                                outputFile = outFile,
+                                outputFileName = fileName,
+                                outputMimeType = ImageIoUtil.MIME_JPEG,
+                                outputWidthPx = cropped.width,
+                                outputHeightPx = cropped.height,
+                                outputSizeBytes = bytes.size,
+                                isProcessing = false,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _utilityTool.update {
+                    it.copy(
+                        isProcessing = false,
+                        errorMessage = err.message ?: "Failed to process image."
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveUtilityOutput() {
+        val st = _utilityTool.value
+        val bytes = st.outputBytes ?: run {
+            postMessage("Nothing ready to download yet.")
+            return
+        }
+        val fileName = st.outputFileName ?: return
+        viewModelScope.launch {
+            if (st.outputMimeType == ImageIoUtil.MIME_JPEG) {
+                val uri = ImageIoUtil.saveToGallery(getApplication(), bytes, fileName, ImageIoUtil.MIME_JPEG)
+                if (uri != null) {
+                    repository.log("INFO", "UTILITY_${st.tool.name}", "Saved $fileName (${bytes.size} bytes)")
+                    postMessage("Saved $fileName to Pictures/DL Resize (${ImageIoUtil.formatKb(bytes.size)})")
+                } else {
+                    postMessage("Failed to save JPEG to gallery.")
+                }
+            } else {
+                val uri = ImageUtilityEngine.saveDocumentToDevice(
+                    context = getApplication(),
+                    bytes = bytes,
+                    fileName = fileName,
+                    mimeType = st.outputMimeType
+                )
+                if (uri != null) {
+                    repository.log("INFO", "UTILITY_${st.tool.name}", "Saved $fileName (${bytes.size} bytes)")
+                    postMessage("Saved $fileName to Downloads/DL Resize (${ImageIoUtil.formatKb(bytes.size)})")
+                } else {
+                    postMessage("Failed to save file to Downloads.")
+                }
+            }
+        }
+    }
+
+    fun shareUtilityOutput() {
+        val st = _utilityTool.value
+        val file = st.outputFile ?: run {
+            postMessage("Output file not ready to share yet.")
+            return
+        }
+        val ok = ImageIoUtil.shareFile(
+            context = getApplication(),
+            file = file,
+            mimeType = st.outputMimeType,
+            title = "Share ${st.tool.title}"
+        )
+        if (!ok) {
+            postMessage("Native sharing unavailable on this device. Use Download instead.")
         }
     }
 }

@@ -9,6 +9,8 @@ import com.example.processing.EnhancementParams
 import com.example.processing.ExactSizeCompressor
 import com.example.processing.ImageEnhancer
 import com.example.processing.ImageIoUtil
+import com.example.processing.ImageUtilityEngine
+import com.example.processing.NormalizedCropRect
 import com.example.processing.PassportFramingDetector
 import com.example.processing.PdfConverter
 import com.example.processing.SignatureProcessor
@@ -184,5 +186,72 @@ class SnapIdProcessingTest {
         val (capW, capH) = PdfConverter.computeRenderDimensions(10000, 5000, targetMaxDim = 8000)
         assertEquals(4096, capW)
         assertEquals(2048, capH)
+    }
+
+    @Test
+    fun utilityEngine_resizeCustom_producesExactDimensions() {
+        val src = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888)
+        val out = ImageUtilityEngine.resizeCustom(src, targetWidth = 320, targetHeight = 180)
+        assertEquals(320, out.width)
+        assertEquals(180, out.height)
+    }
+
+    @Test
+    fun utilityEngine_encodePng_producesValidPngMagicBytes() {
+        val src = Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.GREEN)
+        val pngBytes = ImageUtilityEngine.encodePng(src)
+        assertTrue("PNG bytes must pass magic header validation", ImageUtilityEngine.isValidPng(pngBytes))
+        assertFalse("PNG bytes must not pass JPEG validation", ImageIoUtil.isValidJpeg(pngBytes))
+    }
+
+    @Test
+    fun utilityEngine_mergeBitmaps_computesVerticalAndHorizontalDimensions() {
+        val a = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+        val b = Bitmap.createBitmap(200, 150, Bitmap.Config.ARGB_8888)
+
+        val mergedV = ImageUtilityEngine.mergeBitmaps(listOf(a, b), vertical = true, spacingPx = 20)
+        assertEquals(200, mergedV.width)
+        assertEquals(270, mergedV.height)
+
+        val mergedH = ImageUtilityEngine.mergeBitmaps(listOf(a, b), vertical = false, spacingPx = 20)
+        assertEquals(150, mergedH.height)
+        assertTrue("Horizontal merged width should include both scaled images and spacing (got ${mergedH.width})", mergedH.width >= 500)
+    }
+
+    @Test
+    fun utilityEngine_cropNormalized_respectsSelectedBounds() {
+        val src = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+        val cropped = ImageUtilityEngine.cropNormalized(
+            src,
+            NormalizedCropRect(left = 0.25f, top = 0.1f, right = 0.75f, bottom = 0.6f)
+        )
+        assertEquals(200, cropped.width)
+        assertEquals(100, cropped.height)
+    }
+
+    @Test
+    fun utilityEngine_freeCropHelpers_formatRatiosFitAspectAndTransform() {
+        assertEquals("5:7", ImageUtilityEngine.formatCropRatioLabel(500, 700))
+        assertEquals("9:16", ImageUtilityEngine.formatCropRatioLabel(900, 1600))
+        assertEquals("1:1", ImageUtilityEngine.formatCropRatioLabel(600, 600))
+        assertEquals("4:5", ImageUtilityEngine.formatCropRatioLabel(420, 525))
+
+        val fit = ImageUtilityEngine.fitAspectCropRect(imgWidth = 1000, imgHeight = 1000, targetRatio = 9f / 16f)
+        assertEquals(0f, fit.top, 0.001f)
+        assertEquals(1f, fit.bottom, 0.001f)
+        assertEquals(9f / 16f, fit.width, 0.01f)
+
+        val src = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        src.setPixel(0, 0, Color.RED)
+        val rot = ImageUtilityEngine.rotateBitmap90(src)
+        assertEquals(80, rot.width)
+        assertEquals(120, rot.height)
+
+        val flipH = ImageUtilityEngine.flipBitmapHorizontal(src)
+        assertEquals(Color.RED, flipH.getPixel(119, 0))
+
+        val flipV = ImageUtilityEngine.flipBitmapVertical(src)
+        assertEquals(Color.RED, flipV.getPixel(0, 79))
     }
 }

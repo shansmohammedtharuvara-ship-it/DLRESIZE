@@ -59,6 +59,7 @@ import com.example.ui.screens.HomeFilterMode
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PassportWorkbenchScreen
 import com.example.ui.screens.PdfToJpgScreen
+import com.example.ui.screens.PdfUtilityToolScreen
 import com.example.ui.screens.PhotoResizerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SignatureCropScreen
@@ -119,6 +120,7 @@ private fun DLResizeApp(vm: StudioViewModel) {
     val sigResizerState by vm.signatureResizer.collectAsStateWithLifecycle()
     val passportEditorState by vm.passportEditor.collectAsStateWithLifecycle()
     val pdfToJpgState by vm.pdfToJpg.collectAsStateWithLifecycle()
+    val utilityToolState by vm.utilityTool.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -286,6 +288,11 @@ private fun DLResizeApp(vm: StudioViewModel) {
                                 onPickUri = { vm.importUriForTarget(it, ImportTarget.PHOTO_RESIZER) },
                                 onSave = { vm.savePhotoResizerExport() },
                                 onShare = { vm.shareCurrentPhotoResizer() },
+                                onSendToPhotoEditing = {
+                                    if (vm.sendCurrentPhotoToPhotoEditing()) {
+                                        navigateTo("photo_editing")
+                                    }
+                                },
                                 onReset = { vm.resetPhotoResizer() },
                                 onBack = { navController.popBackStack() }
                             )
@@ -396,12 +403,47 @@ private fun DLResizeApp(vm: StudioViewModel) {
                                         navigateTo("photo_editing")
                                     }
                                 },
+                                onSendToPhotoResizer = { idx ->
+                                    if (vm.sendPdfPageToPhotoResizer(idx)) {
+                                        navigateTo("photo_resizer")
+                                    }
+                                },
                                 onSendToSignatureCrop = { idx ->
                                     if (vm.sendPdfPageToSignatureCrop(idx)) {
                                         navigateTo("signature_crop")
                                     }
                                 },
+                                onOpenUtilityTool = { tool ->
+                                    if (vm.openUtilityToolFromPdfResults(tool)) {
+                                        navigateTo("pdf_utility_tool")
+                                    }
+                                },
                                 onReset = { vm.resetPdfToJpg() },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable("pdf_utility_tool") {
+                            PdfUtilityToolScreen(
+                                state = utilityToolState,
+                                onAddImages = { vm.addImagesToUtilityTool(it) },
+                                onRemoveSourceImage = { vm.removeUtilitySourceImage(it) },
+                                onQualityChange = { vm.updateUtilityQuality(it) },
+                                onCompressToTargetKb = { vm.compressUtilityToTargetKb(it) },
+                                onApplyResize = { w, h -> vm.applyUtilityResize(w, h) },
+                                onToggleLockAspect = { vm.toggleUtilityLockAspect(it) },
+                                onToggleMergeVertical = { vm.toggleUtilityMergeVertical(it) },
+                                onMergeSpacingChange = { vm.updateUtilityMergeSpacing(it) },
+                                onCropRectChange = { vm.updateUtilityCropRect(it) },
+                                onCropRectLiveChange = { vm.updateUtilityCropRectLive(it) },
+                                onCropRectCommit = { vm.commitUtilityCrop(it) },
+                                onSetCropAspect = { vm.setUtilityCropAspect(it) },
+                                onRotate90 = { vm.rotateUtility90() },
+                                onFlipHorizontal = { vm.flipUtilityHorizontal() },
+                                onFlipVertical = { vm.flipUtilityVertical() },
+                                onResetCrop = { vm.resetUtilityCrop() },
+                                onRebuildPdf = { vm.rebuildUtilityPdf() },
+                                onDownload = { vm.saveUtilityOutput() },
+                                onShare = { vm.shareUtilityOutput() },
                                 onBack = { navController.popBackStack() }
                             )
                         }
