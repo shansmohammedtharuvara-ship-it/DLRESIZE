@@ -1,0 +1,6 @@
+{
+  "name": "DL Resize",
+  "description": "On-device photo resizer, background removal, passport photo editor, signature cropper, and local SQLite job tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

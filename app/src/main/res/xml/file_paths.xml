@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="snapid_temp"
+        path="snapid_temp/" />
+    <cache-path
+        name="snapid_logs"
+        path="snapid_logs/" />
+    <files-path
+        name="snapid_exports"
+        path="exports/" />
+</paths>
