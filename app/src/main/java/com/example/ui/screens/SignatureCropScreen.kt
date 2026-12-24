@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -62,6 +61,7 @@ import com.example.processing.ImageIoUtil
 import com.example.processing.NormalizedCropRect
 import com.example.ui.components.AmbientStudioHeader
 import com.example.ui.components.PickImageWorkspace
+import com.example.processing.PdfConverter
 import com.example.ui.components.StudioLabeledSwitchRow
 import com.example.ui.components.StudioSliderCard
 import com.example.ui.theme.LocalStudioTokens
@@ -84,14 +84,19 @@ fun SignatureCropScreen(
     BackHandler(onBack = onBack)
     val tokens = LocalStudioTokens.current
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onPickUri(uri)
     }
-    val launchPicker = {
-        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onPickUri(uri)
     }
+    val launchImagePicker = { imagePicker.launch(arrayOf("image/*")) }
+    val launchPdfPicker = { pdfPicker.launch(arrayOf(PdfConverter.MIME_PDF)) }
+    val launchCombinedPicker = { imagePicker.launch(PdfConverter.SUPPORTED_PICKER_MIMES) }
 
     if (state.originalBitmap == null && !state.isProcessing) {
         PickImageWorkspace(
@@ -99,7 +104,8 @@ fun SignatureCropScreen(
             subtitle = "Auto-detect & remove blank space • Exports genuine JPEG",
             heroIcon = Icons.Default.Crop,
             onBack = onBack,
-            onPickImage = launchPicker,
+            onPickImage = launchImagePicker,
+            onPickPdf = launchPdfPicker,
             modifier = modifier
         )
         return
@@ -143,7 +149,7 @@ fun SignatureCropScreen(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-                IconButton(onClick = launchPicker, modifier = Modifier.testTag("sig_crop_repick")) {
+                IconButton(onClick = launchCombinedPicker, modifier = Modifier.testTag("sig_crop_repick")) {
                     Icon(
                         imageVector = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Pick another signature",

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.AmbientStudioHeader
 import com.example.ui.components.PickImageWorkspace
+import com.example.processing.PdfConverter
 import com.example.ui.components.StudioLabeledSwitchRow
 import com.example.ui.components.VerificationBadge
 import com.example.ui.theme.LocalStudioTokens
@@ -73,22 +73,28 @@ fun SignatureResizerScreen(
     BackHandler(onBack = onBack)
     val tokens = LocalStudioTokens.current
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onPickUri(uri)
     }
-    val launchPicker = {
-        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onPickUri(uri)
     }
+    val launchImagePicker = { imagePicker.launch(arrayOf("image/*")) }
+    val launchPdfPicker = { pdfPicker.launch(arrayOf(PdfConverter.MIME_PDF)) }
+    val launchCombinedPicker = { imagePicker.launch(PdfConverter.SUPPORTED_PICKER_MIMES) }
 
     if (state.sourceBitmap == null && !state.isProcessing) {
         PickImageWorkspace(
             title = "Signature Resizer",
-            subtitle = "Step 2 • Exact 512 × 128 px • Genuine JPEG strictly < 20 KB",
+            subtitle = "Step 2 • Exact 512 × 128 px • Genuine JPEG strictly < 19 KB",
             heroIcon = Icons.Default.Draw,
             onBack = onBack,
-            onPickImage = launchPicker,
+            onPickImage = launchImagePicker,
+            onPickPdf = launchPdfPicker,
             secondaryActionLabel = if (hasLastCrop) "Use Last Signature Crop" else null,
             onSecondaryAction = if (hasLastCrop) onUseLastCrop else null,
             modifier = modifier
@@ -122,12 +128,12 @@ fun SignatureResizerScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Exact 512 × 128 px • JPEG strictly < 20 KB",
+                        text = "Exact 512 × 128 px • JPEG strictly < 19 KB",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = launchPicker, modifier = Modifier.testTag("sig_resizer_repick")) {
+                IconButton(onClick = launchCombinedPicker, modifier = Modifier.testTag("sig_resizer_repick")) {
                     Icon(
                         imageVector = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Pick another signature",

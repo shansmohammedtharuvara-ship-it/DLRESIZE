@@ -150,7 +150,7 @@ fun DatabaseScreen(
                         modifier = Modifier.weight(1f)
                     )
                     StatTile(
-                        title = "Verified <20KB",
+                        title = "Verified <19KB",
                         value = verifiedCount.toString(),
                         icon = Icons.Default.Verified,
                         modifier = Modifier.weight(1f)
@@ -254,7 +254,7 @@ fun DatabaseScreen(
                         "ALL" to "All (${jobs.size})",
                         "PHOTOS" to "Photos",
                         "SIGNATURES" to "Signatures",
-                        "VERIFIED" to "Verified < 20 KB"
+                        "VERIFIED" to "Verified < 19 KB"
                     ).forEach { (key, label) ->
                         FilterChip(
                             selected = filter == key,

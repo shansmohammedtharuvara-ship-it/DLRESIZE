@@ -8,8 +8,10 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class EnhancementParams(
-    val brightness: Float = 0f,          // -50f .. +50f
-    val contrast: Float = 8f,            // -50f .. +50f
+    val exposure: Float = 0f,            // -1.5f .. +1.5f EV (highlight-protected curve)
+    val lightBalance: Float = 0f,        // -40f .. +40f (shadow-lift / highlight recovery without flattening blacks)
+    val brightness: Float = 0f,          // -40f .. +40f (midtone-weighted brightness keeping contrast anchor)
+    val contrast: Float = 6f,            // -30f .. +45f
     val sharpness: Float = 0.25f,        // 0f .. 1f
     val naturalSkinTone: Boolean = true,
     val lightingCorrection: Boolean = true,
@@ -17,9 +19,13 @@ data class EnhancementParams(
 )
 
 /**
- * Identity-preserving enhancement pipeline: adjusts brightness, contrast, sharpness (unsharp mask),
- * natural skin tone warmth, shadow/highlight lighting balance, and subtle color correction without
- * altering facial structure or identity.
+ * Identity-preserving enhancement pipeline:
+ *  - Exposure: photographic EV scaling with soft highlight roll-off so skin never clips
+ *  - Light Balance: dual shadow-lift / highlight-recovery tone curve preserving black & white anchors
+ *  - Brightness: midtone bell-curve shift (sin(pi * x)) so deep blacks and specular highlights retain crisp contrast!
+ *  - Contrast: anchor-preserving S-curve contrast
+ *  - Sharpness: real 3x3 unsharp mask
+ *  - Natural skin tones & gentle white-balance correction
  */
 object ImageEnhancer {
 
@@ -34,7 +40,7 @@ object ImageEnhancer {
         val outPixels = IntArray(total)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // Step 1: Compute gentle auto white-balance & luminance statistics (sampled)
+        // Step 1: Gentle auto white-balance statistics
         var sumR = 0.0
         var sumG = 0.0
         var sumB = 0.0
@@ -64,26 +70,52 @@ object ImageEnhancer {
             val avgG = sumG / samples
             val avgB = sumB / samples
             val avgGray = (avgR + avgG + avgB) / 3.0
-            // Very gentle 22% blend toward neutral white balance so royal blue & clothing stay faithful
-            val strength = 0.22
+            val strength = 0.20
             gainR = (1.0 + ((avgGray / avgR.coerceAtLeast(1.0)) - 1.0) * strength).toFloat().coerceIn(0.90f, 1.12f)
             gainG = (1.0 + ((avgGray / avgG.coerceAtLeast(1.0)) - 1.0) * strength).toFloat().coerceIn(0.92f, 1.10f)
             gainB = (1.0 + ((avgGray / avgB.coerceAtLeast(1.0)) - 1.0) * strength).toFloat().coerceIn(0.90f, 1.12f)
         }
 
-        val brightnessShift = params.brightness * 1.4f
-        val contrastFactor = ((100f + params.contrast * 0.85f) / 100f).coerceIn(0.5f, 1.6f)
+        // Precompute contrast-preserving tone LUT
+        val expGain = 2.0.pow(params.exposure.toDouble()).toFloat()
+        val lbNorm = (params.lightBalance / 40f).coerceIn(-1f, 1f)
+        val brNorm = (params.brightness / 40f).coerceIn(-1f, 1f)
+        val contrastFactor = ((100f + params.contrast * 0.85f) / 100f).coerceIn(0.55f, 1.65f)
 
-        // Precompute shadow-lift/highlight-recovery LUT for lighting correction
-        val lightingLut = IntArray(256) { v ->
-            val n = v / 255f
-            val lifted = if (params.lightingCorrection) {
-                // Soft gamma lift for dark shadows while keeping highlights crisp
-                (n.toDouble().pow(0.92).toFloat() * 0.96f + n * 0.04f)
-            } else {
-                n
+        val toneLut = IntArray(256) { v ->
+            var n = v / 255f
+
+            // 1. Auto lighting correction (subtle shadow lift protecting highlights)
+            if (params.lightingCorrection) {
+                n = (n.toDouble().pow(0.93).toFloat() * 0.94f + n * 0.06f)
             }
-            val contrasted = ((lifted - 0.5f) * contrastFactor + 0.5f) * 255f + brightnessShift
+
+            // 2. Photographic Exposure with soft highlight shoulder roll-off
+            if (params.exposure != 0f) {
+                val exposed = n * expGain
+                // Soft Reinhard-style highlight compression preserves bright skin detail
+                n = if (params.exposure > 0f) {
+                    (exposed / (1f + exposed * 0.35f)) * 1.35f
+                } else {
+                    exposed
+                }.coerceIn(0f, 1f)
+            }
+
+            // 3. Light Balance: lifts/deepens shadows & gently recovers highlights while pinning 0 & 1
+            if (lbNorm != 0f) {
+                val shadowWeight = (1f - n) * (1f - n) * n * 4f
+                val highlightWeight = n * n * (1f - n) * 4f
+                n = (n + shadowWeight * (lbNorm * 0.14f) - highlightWeight * (lbNorm * 0.08f)).coerceIn(0f, 1f)
+            }
+
+            // 4. Contrast-preserving Brightness (parabolic midtone curve: 4*n*(1-n) keeps 0 black & 1 white!)
+            if (brNorm != 0f) {
+                val midtoneWeight = 4f * n * (1f - n)
+                n = (n + midtoneWeight * (brNorm * 0.22f)).coerceIn(0f, 1f)
+            }
+
+            // 5. Contrast around neutral mid-gray anchor (0.5)
+            val contrasted = ((n - 0.5f) * contrastFactor + 0.5f) * 255f
             contrasted.roundToInt().coerceIn(0, 255)
         }
 
@@ -94,20 +126,19 @@ object ImageEnhancer {
             var b = (c and 0xFF) * gainB
 
             if (params.naturalSkinTone) {
-                // Gentle natural warmth only inside skin-like hue region (R > G > B)
                 val ri = r.coerceIn(0f, 255f)
                 val gi = g.coerceIn(0f, 255f)
                 val bi = b.coerceIn(0f, 255f)
                 if (ri > 85f && gi > 45f && bi > 25f && ri > gi && gi > bi && (ri - bi) > 20f) {
-                    r *= 1.025f
-                    g *= 1.008f
-                    b *= 0.985f
+                    r *= 1.022f
+                    g *= 1.007f
+                    b *= 0.986f
                 }
             }
 
-            val finalR = lightingLut[r.roundToInt().coerceIn(0, 255)]
-            val finalG = lightingLut[g.roundToInt().coerceIn(0, 255)]
-            val finalB = lightingLut[b.roundToInt().coerceIn(0, 255)]
+            val finalR = toneLut[r.roundToInt().coerceIn(0, 255)]
+            val finalG = toneLut[g.roundToInt().coerceIn(0, 255)]
+            val finalB = toneLut[b.roundToInt().coerceIn(0, 255)]
             outPixels[i] = Color.rgb(finalR, finalG, finalB)
         }
 

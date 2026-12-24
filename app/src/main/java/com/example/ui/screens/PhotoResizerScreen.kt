@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.processing.PdfConverter
 import com.example.ui.components.AmbientStudioHeader
 import com.example.ui.components.PickImageWorkspace
 import com.example.ui.components.VerificationBadge
@@ -68,23 +68,29 @@ fun PhotoResizerScreen(
     BackHandler(onBack = onBack)
     val tokens = LocalStudioTokens.current
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onPickUri(uri)
+    }
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onPickUri(uri)
     }
 
-    val launchPicker = {
-        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    }
+    val launchImagePicker = { imagePicker.launch(arrayOf("image/*")) }
+    val launchPdfPicker = { pdfPicker.launch(arrayOf(PdfConverter.MIME_PDF)) }
+    val launchCombinedPicker = { imagePicker.launch(PdfConverter.SUPPORTED_PICKER_MIMES) }
 
     if (state.sourceBitmap == null && !state.isProcessing) {
         PickImageWorkspace(
             title = "Photo Resizer",
-            subtitle = "Exact 420 × 525 px • Genuine JPEG strictly below 20 KB",
+            subtitle = "Exact 420 × 525 px • Genuine JPEG strictly below 19 KB",
             heroIcon = Icons.Default.PhotoSizeSelectLarge,
             onBack = onBack,
-            onPickImage = launchPicker,
+            onPickImage = launchImagePicker,
+            onPickPdf = launchPdfPicker,
             modifier = modifier
         )
         return
@@ -116,12 +122,12 @@ fun PhotoResizerScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Exact 420 × 525 px • JPEG strictly < 20 KB",
+                        text = "Exact 420 × 525 px • JPEG strictly < 19 KB",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = launchPicker, modifier = Modifier.testTag("photo_resizer_repick")) {
+                IconButton(onClick = launchCombinedPicker, modifier = Modifier.testTag("photo_resizer_repick")) {
                     Icon(
                         imageVector = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Pick another photo",
@@ -140,7 +146,7 @@ fun PhotoResizerScreen(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Resizing to 420 × 525 px & encoding JPEG < 20 KB…",
+                        text = "Resizing to 420 × 525 px & encoding JPEG < 19 KB…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -209,7 +215,7 @@ fun PhotoResizerScreen(
                     }
                     if (state.smoothingApplied) {
                         Text(
-                            text = "Adaptive smoothing applied to keep this detailed photo strictly below 20 KB.",
+                            text = "Adaptive smoothing applied to keep this detailed photo strictly below 19 KB.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

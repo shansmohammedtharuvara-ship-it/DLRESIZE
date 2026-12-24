@@ -14,6 +14,7 @@ import com.example.data.ProcessingJobEntity
 import com.example.data.StorageStats
 import com.example.data.ThemePreferencesEntity
 import com.example.data.WorkflowType
+import com.example.processing.BackgroundMatchParams
 import com.example.processing.BackgroundRemover
 import com.example.processing.CompressionResult
 import com.example.processing.EnhancementParams
@@ -22,6 +23,8 @@ import com.example.processing.ImageEnhancer
 import com.example.processing.ImageIoUtil
 import com.example.processing.NormalizedCropRect
 import com.example.processing.PassportFramingDetector
+import com.example.processing.PdfConversionOutcome
+import com.example.processing.PdfConverter
 import com.example.processing.SignatureProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +36,67 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+enum class ImportTarget {
+    PHOTO_RESIZER,
+    PHOTO_EDITING,
+    PASSPORT_EDITOR,
+    SIGNATURE_CROP,
+    SIGNATURE_RESIZER,
+    PDF_TO_JPG
+}
+
+enum class PdfRenderPreset(val label: String, val shortLabel: String, val maxDim: Int, val jpegQuality: Int) {
+    STANDARD("Standard (1440 px • Q92)", "1440 px", 1440, 92),
+    READABLE("Readable HD (2048 px • Q95)", "2048 px", 2048, 95),
+    HIGH_PRINT("High Print (2800 px • Q97)", "2800 px", 2800, 97)
+}
+
+enum class PdfPageStatus {
+    PENDING,
+    CONVERTING,
+    READY,
+    FAILED
+}
+
+data class PdfPageItemState(
+    val pageIndex: Int,
+    val selected: Boolean = true,
+    val thumbnail: Bitmap? = null,
+    val status: PdfPageStatus = PdfPageStatus.PENDING,
+    val errorMessage: String? = null,
+    val convertedBitmap: Bitmap? = null,
+    val jpegBytes: ByteArray? = null,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val exportFile: File? = null,
+    val exportFileName: String? = null
+)
+
+data class PdfToJpgState(
+    val tempPdfFile: File? = null,
+    val sourceFileName: String = "",
+    val pageCount: Int = 0,
+    val pages: List<PdfPageItemState> = emptyList(),
+    val renderPreset: PdfRenderPreset = PdfRenderPreset.READABLE,
+    val isLoadingDocument: Boolean = false,
+    val isLoadingPreviews: Boolean = false,
+    val isConverting: Boolean = false,
+    val conversionCompletedCount: Int = 0,
+    val conversionTotalCount: Int = 0,
+    val previewPageIndex: Int? = null,
+    val statusMessage: String = "",
+    val errorMessage: String? = null
+)
+
+data class PendingPdfSelection(
+    val tempFile: File,
+    val sourceFileName: String,
+    val pageCount: Int,
+    val target: ImportTarget,
+    val thumbnails: List<Bitmap> = emptyList(),
+    val isLoadingThumbnails: Boolean = true
+)
 
 data class SimpleResizeState(
     val sourceBitmap: Bitmap? = null,
@@ -67,14 +131,14 @@ data class PassportWorkbenchState(
     val isUnderLimit: Boolean = false,
     val backgroundColor: Int = BackgroundRemover.STANDARD_ROYAL_BLUE,
     val removeBackground: Boolean = true,
-    val edgeFeather: Float = 0.72f,
+    val bgMatch: BackgroundMatchParams = BackgroundMatchParams(),
     val zoom: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
     val showGrid: Boolean = true,
     val showBefore: Boolean = false,
     val enhancement: EnhancementParams = EnhancementParams(),
-    val enforceStrict20Kb: Boolean = true,
+    val enforceStrict19Kb: Boolean = true,
     val detectionSummary: String = "",
     val isProcessing: Boolean = false,
     val isExporting: Boolean = false,
@@ -127,11 +191,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _pendingPdf = MutableStateFlow<PendingPdfSelection?>(null)
+    val pendingPdf: StateFlow<PendingPdfSelection?> = _pendingPdf.asStateFlow()
+
     // Independent state for all 5 image workflows
     private val _photoResizer = MutableStateFlow(SimpleResizeState())
     val photoResizer: StateFlow<SimpleResizeState> = _photoResizer.asStateFlow()
 
-    private val _photoEditing = MutableStateFlow(PassportWorkbenchState(enforceStrict20Kb = false))
+    private val _photoEditing = MutableStateFlow(PassportWorkbenchState(enforceStrict19Kb = false))
     val photoEditing: StateFlow<PassportWorkbenchState> = _photoEditing.asStateFlow()
 
     private val _signatureCrop = MutableStateFlow(SignatureCropState())
@@ -140,8 +207,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _signatureResizer = MutableStateFlow(SimpleResizeState())
     val signatureResizer: StateFlow<SimpleResizeState> = _signatureResizer.asStateFlow()
 
-    private val _passportEditor = MutableStateFlow(PassportWorkbenchState(enforceStrict20Kb = true))
+    private val _passportEditor = MutableStateFlow(PassportWorkbenchState(enforceStrict19Kb = true))
     val passportEditor: StateFlow<PassportWorkbenchState> = _passportEditor.asStateFlow()
+
+    private val _pdfToJpg = MutableStateFlow(PdfToJpgState())
+    val pdfToJpg: StateFlow<PdfToJpgState> = _pdfToJpg.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -220,8 +290,493 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // ------------------------------------------------------------------
-    // Workflow 1: Photo Resizer (420 × 525 px, JPEG strictly < 20 KB)
+    // Workflow 1: Photo Resizer (420 × 525 px, JPEG strictly < 19 KB)
     // ------------------------------------------------------------------
+    // ------------------------------------------------------------------
+    // Unified Image & PDF Import (PDFs auto-convert to genuine JPEG first!)
+    // ------------------------------------------------------------------
+    fun importUriForTarget(uri: Uri, target: ImportTarget) {
+        viewModelScope.launch {
+            val isPdf = PdfConverter.isPdfUri(getApplication(), uri)
+            if (!isPdf) {
+                when (target) {
+                    ImportTarget.PHOTO_RESIZER -> loadPhotoForResizer(uri)
+                    ImportTarget.PHOTO_EDITING -> loadImageForWorkbench(uri, isPassportMode = false)
+                    ImportTarget.PASSPORT_EDITOR -> loadImageForWorkbench(uri, isPassportMode = true)
+                    ImportTarget.SIGNATURE_CROP -> loadSignatureForCrop(uri)
+                    ImportTarget.SIGNATURE_RESIZER -> loadSignatureForResizer(uri)
+                    ImportTarget.PDF_TO_JPG -> {
+                        val msg = "Please select a PDF file for PDF to JPG conversion."
+                        setTargetError(target, msg)
+                        postMessage(msg)
+                    }
+                }
+                return@launch
+            }
+
+            setTargetProcessing(target, true, "Reading PDF file…")
+            val staged = PdfConverter.stageAndInspectPdf(getApplication(), uri)
+            val tempFile = staged.tempFile
+            if (staged.errorMessage != null || tempFile == null || staged.pageCount <= 0) {
+                val msg = staged.errorMessage ?: "Could not open PDF file."
+                setTargetError(target, msg)
+                repository.log("WARN", "PDF_IMPORT", msg)
+                postMessage(msg)
+                return@launch
+            }
+
+            if (target == ImportTarget.PDF_TO_JPG) {
+                loadDocumentIntoPdfToJpg(tempFile, staged.sourceFileName, staged.pageCount)
+                return@launch
+            }
+
+            if (staged.pageCount == 1) {
+                convertAndDispatchPdfPage(
+                    tempFile = tempFile,
+                    sourceFileName = staged.sourceFileName,
+                    pageIndex = 0,
+                    target = target
+                )
+            } else {
+                setTargetProcessing(target, false, "")
+                _pendingPdf.value = PendingPdfSelection(
+                    tempFile = tempFile,
+                    sourceFileName = staged.sourceFileName,
+                    pageCount = staged.pageCount,
+                    target = target,
+                    isLoadingThumbnails = true
+                )
+                val thumbs = PdfConverter.renderPageThumbnails(tempFile)
+                _pendingPdf.update { current ->
+                    if (current?.tempFile == tempFile) {
+                        current.copy(thumbnails = thumbs, isLoadingThumbnails = false)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmPdfPageSelection(pageIndex: Int) {
+        val pending = _pendingPdf.value ?: return
+        _pendingPdf.value = null
+        viewModelScope.launch {
+            convertAndDispatchPdfPage(
+                tempFile = pending.tempFile,
+                sourceFileName = pending.sourceFileName,
+                pageIndex = pageIndex,
+                target = pending.target
+            )
+        }
+    }
+
+    fun dismissPendingPdf() {
+        val pending = _pendingPdf.value ?: return
+        _pendingPdf.value = null
+        PdfConverter.cleanupTempPdf(pending.tempFile)
+    }
+
+    private suspend fun convertAndDispatchPdfPage(
+        tempFile: File,
+        sourceFileName: String,
+        pageIndex: Int,
+        target: ImportTarget
+    ) {
+        setTargetProcessing(target, true, "Converting PDF page ${pageIndex + 1} to genuine JPEG…")
+        val targetMaxDim = when (target) {
+            ImportTarget.PDF_TO_JPG -> 2048
+            ImportTarget.SIGNATURE_CROP, ImportTarget.SIGNATURE_RESIZER -> 1600
+            ImportTarget.PHOTO_EDITING, ImportTarget.PASSPORT_EDITOR -> 1440
+            ImportTarget.PHOTO_RESIZER -> ImageIoUtil.MAX_WORKING_DIMENSION
+        }
+        val outcome = try {
+            PdfConverter.renderPageToGenuineJpeg(
+                tempFile = tempFile,
+                sourceFileName = sourceFileName,
+                pageIndex = pageIndex,
+                targetMaxDim = targetMaxDim,
+                jpegQuality = 95
+            )
+        } finally {
+            PdfConverter.cleanupTempPdf(tempFile)
+        }
+
+        when (outcome) {
+            is PdfConversionOutcome.Failure -> {
+                setTargetError(target, outcome.reason)
+                repository.log("ERROR", "PDF_IMPORT", outcome.reason)
+                postMessage(outcome.reason)
+            }
+            is PdfConversionOutcome.Success -> {
+                withContext(Dispatchers.IO) {
+                    ImageIoUtil.saveTempBytes(
+                        repository.tempDir(),
+                        "pdf_converted_source_${System.currentTimeMillis()}.jpg",
+                        outcome.jpegBytes
+                    )
+                }
+                val pageNote = if (outcome.pageCount > 1) " (page ${outcome.pageIndex + 1}/${outcome.pageCount})" else ""
+                repository.log(
+                    "INFO",
+                    "PDF_IMPORT",
+                    "Converted ${outcome.sourceFileName}$pageNote to JPEG ${outcome.widthPx}×${outcome.heightPx} (${outcome.jpegBytes.size} B)"
+                )
+                postMessage("Converted PDF$pageNote to JPEG before editing")
+                when (target) {
+                    ImportTarget.PHOTO_RESIZER -> processPhotoResize(outcome.jpegBitmap)
+                    ImportTarget.PHOTO_EDITING -> processDecodedForWorkbench(outcome.jpegBitmap, isPassportMode = false)
+                    ImportTarget.PASSPORT_EDITOR -> processDecodedForWorkbench(outcome.jpegBitmap, isPassportMode = true)
+                    ImportTarget.SIGNATURE_CROP -> processDecodedForSignatureCrop(outcome.jpegBitmap)
+                    ImportTarget.SIGNATURE_RESIZER -> processSignatureResize(outcome.jpegBitmap, preserveFit = true)
+                    ImportTarget.PDF_TO_JPG -> {
+                        loadDocumentIntoPdfToJpg(tempFile, sourceFileName, outcome.pageCount)
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Photo Editing Sub-option: Multi-page PDF to JPG Studio
+    // ------------------------------------------------------------------
+    fun loadPdfIntoConverter(uri: Uri) {
+        viewModelScope.launch {
+            PdfConverter.cleanupTempPdf(_pdfToJpg.value.tempPdfFile)
+            _pdfToJpg.value = PdfToJpgState(
+                isLoadingDocument = true,
+                renderPreset = _pdfToJpg.value.renderPreset,
+                statusMessage = "Reading PDF structure & verifying pages…"
+            )
+            if (!PdfConverter.isPdfUri(getApplication(), uri)) {
+                val msg = "Selected file is not a valid PDF document. Please choose a .pdf file."
+                _pdfToJpg.value = PdfToJpgState(errorMessage = msg)
+                postMessage(msg)
+                return@launch
+            }
+            val staged = PdfConverter.stageAndInspectPdf(getApplication(), uri)
+            val tempFile = staged.tempFile
+            if (staged.errorMessage != null || tempFile == null || staged.pageCount <= 0) {
+                val msg = staged.errorMessage ?: "Could not open PDF document."
+                _pdfToJpg.value = PdfToJpgState(errorMessage = msg)
+                repository.log("WARN", "PDF_TO_JPG", msg)
+                postMessage(msg)
+                return@launch
+            }
+            loadDocumentIntoPdfToJpg(tempFile, staged.sourceFileName, staged.pageCount)
+        }
+    }
+
+    private suspend fun loadDocumentIntoPdfToJpg(
+        tempFile: File,
+        sourceFileName: String,
+        pageCount: Int
+    ) {
+        val prevPreset = _pdfToJpg.value.renderPreset
+        val initialPages = (0 until pageCount).map { idx ->
+            PdfPageItemState(pageIndex = idx, selected = true, status = PdfPageStatus.PENDING)
+        }
+        _pdfToJpg.value = PdfToJpgState(
+            tempPdfFile = tempFile,
+            sourceFileName = sourceFileName,
+            pageCount = pageCount,
+            pages = initialPages,
+            renderPreset = prevPreset,
+            isLoadingDocument = false,
+            isLoadingPreviews = true,
+            statusMessage = "Loaded $pageCount page${if (pageCount == 1) "" else "s"} — rendering readable previews…"
+        )
+        repository.log("INFO", "PDF_TO_JPG", "Loaded $sourceFileName ($pageCount pages)")
+
+        PdfConverter.renderAllPageThumbnailsProgressively(
+            tempFile = tempFile,
+            pageCount = pageCount,
+            maxDim = 340
+        ) { idx, bmp ->
+            _pdfToJpg.update { current ->
+                if (current.tempPdfFile != tempFile) return@update current
+                val updated = current.pages.map { page ->
+                    if (page.pageIndex == idx) page.copy(thumbnail = bmp) else page
+                }
+                current.copy(pages = updated)
+            }
+        }
+
+        _pdfToJpg.update { current ->
+            if (current.tempPdfFile != tempFile) return@update current
+            current.copy(
+                isLoadingPreviews = false,
+                statusMessage = "Select pages or convert all ${current.pageCount} pages to readable JPG."
+            )
+        }
+    }
+
+    fun togglePdfPageSelected(pageIndex: Int) {
+        _pdfToJpg.update { st ->
+            st.copy(
+                pages = st.pages.map { page ->
+                    if (page.pageIndex == pageIndex) page.copy(selected = !page.selected) else page
+                }
+            )
+        }
+    }
+
+    fun setAllPdfPagesSelected(selected: Boolean) {
+        _pdfToJpg.update { st ->
+            st.copy(pages = st.pages.map { it.copy(selected = selected) })
+        }
+    }
+
+    fun setPdfRenderPreset(preset: PdfRenderPreset) {
+        _pdfToJpg.update { it.copy(renderPreset = preset) }
+    }
+
+    fun openPdfPagePreview(pageIndex: Int?) {
+        _pdfToJpg.update { it.copy(previewPageIndex = pageIndex) }
+    }
+
+    fun convertSelectedPdfPages() {
+        val st = _pdfToJpg.value
+        val targets = st.pages.filter { it.selected }.map { it.pageIndex }
+        if (targets.isEmpty()) {
+            postMessage("Select at least one PDF page to convert.")
+            return
+        }
+        convertPdfPageIndices(targets)
+    }
+
+    fun convertAllPdfPages() {
+        val st = _pdfToJpg.value
+        val targets = st.pages.map { it.pageIndex }
+        if (targets.isEmpty()) return
+        _pdfToJpg.update { cur -> cur.copy(pages = cur.pages.map { it.copy(selected = true) }) }
+        convertPdfPageIndices(targets)
+    }
+
+    private fun convertPdfPageIndices(indices: List<Int>) {
+        val initial = _pdfToJpg.value
+        val tempFile = initial.tempPdfFile ?: run {
+            postMessage("No PDF loaded. Please select a PDF file first.")
+            return
+        }
+        if (!tempFile.exists()) {
+            postMessage("Temporary PDF file is no longer available. Please re-select the PDF.")
+            return
+        }
+        if (initial.isConverting) return
+
+        val preset = initial.renderPreset
+        val sourceName = initial.sourceFileName
+
+        viewModelScope.launch {
+            _pdfToJpg.update {
+                it.copy(
+                    isConverting = true,
+                    conversionCompletedCount = 0,
+                    conversionTotalCount = indices.size,
+                    errorMessage = null,
+                    statusMessage = "Converting ${indices.size} page${if (indices.size == 1) "" else "s"} to readable JPEG…"
+                )
+            }
+
+            var successCount = 0
+            var failCount = 0
+
+            indices.forEachIndexed { stepIdx, pageIdx ->
+                _pdfToJpg.update { cur ->
+                    cur.copy(
+                        statusMessage = "Converting page ${pageIdx + 1} (${stepIdx + 1} of ${indices.size})…",
+                        pages = cur.pages.map { p ->
+                            if (p.pageIndex == pageIdx) {
+                                p.copy(status = PdfPageStatus.CONVERTING, errorMessage = null)
+                            } else p
+                        }
+                    )
+                }
+
+                val outcome = PdfConverter.renderPageToGenuineJpeg(
+                    tempFile = tempFile,
+                    sourceFileName = sourceName,
+                    pageIndex = pageIdx,
+                    targetMaxDim = preset.maxDim,
+                    jpegQuality = preset.jpegQuality
+                )
+
+                when (outcome) {
+                    is PdfConversionOutcome.Success -> {
+                        val exportedFile = persistExportRecord(
+                            workflowType = WorkflowType.PHOTO_EDITING,
+                            prefix = "DLResize_PDFtoJPG_p${pageIdx + 1}",
+                            bytes = outcome.jpegBytes,
+                            widthPx = outcome.widthPx,
+                            heightPx = outcome.heightPx,
+                            quality = preset.jpegQuality,
+                            isUnderLimit = outcome.jpegBytes.size < ExactSizeCompressor.STRICT_MAX_BYTES,
+                            status = JobStatus.VERIFIED,
+                            notes = "PDF to JPG • $sourceName (Page ${pageIdx + 1}/${initial.pageCount} • ${preset.shortLabel} Q${preset.jpegQuality})"
+                        )
+                        successCount++
+                        _pdfToJpg.update { cur ->
+                            cur.copy(
+                                conversionCompletedCount = stepIdx + 1,
+                                pages = cur.pages.map { p ->
+                                    if (p.pageIndex == pageIdx) {
+                                        p.copy(
+                                            status = PdfPageStatus.READY,
+                                            errorMessage = null,
+                                            convertedBitmap = outcome.jpegBitmap,
+                                            jpegBytes = outcome.jpegBytes,
+                                            widthPx = outcome.widthPx,
+                                            heightPx = outcome.heightPx,
+                                            exportFile = exportedFile,
+                                            exportFileName = exportedFile.name
+                                        )
+                                    } else p
+                                }
+                            )
+                        }
+                    }
+                    is PdfConversionOutcome.Failure -> {
+                        failCount++
+                        repository.log("ERROR", "PDF_TO_JPG", "Page ${pageIdx + 1} failed: ${outcome.reason}")
+                        _pdfToJpg.update { cur ->
+                            cur.copy(
+                                conversionCompletedCount = stepIdx + 1,
+                                pages = cur.pages.map { p ->
+                                    if (p.pageIndex == pageIdx) {
+                                        p.copy(status = PdfPageStatus.FAILED, errorMessage = outcome.reason)
+                                    } else p
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val summary = buildString {
+                append("Converted $successCount of ${indices.size} page${if (indices.size == 1) "" else "s"} to JPEG")
+                if (failCount > 0) append(" ($failCount failed — see page badges)")
+            }
+            _pdfToJpg.update {
+                it.copy(
+                    isConverting = false,
+                    statusMessage = summary
+                )
+            }
+            postMessage(if (failCount == 0) "$summary • Saved under Photo Editing → PDF to JPG" else summary)
+        }
+    }
+
+    fun downloadConvertedPdfPage(pageIndex: Int) {
+        val page = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex } ?: return
+        val bytes = page.jpegBytes ?: return
+        if (!ImageIoUtil.isValidJpeg(bytes)) {
+            postMessage("Cannot save: invalid JPEG output on page ${pageIndex + 1}.")
+            return
+        }
+        viewModelScope.launch {
+            val fileName = page.exportFileName ?: ImageIoUtil.buildUniqueJpegFileName("DLResize_PDFtoJPG_p${pageIndex + 1}")
+            val uri = ImageIoUtil.saveToGallery(getApplication(), bytes, fileName, ImageIoUtil.MIME_JPEG)
+            if (uri != null) {
+                repository.log("INFO", "DOWNLOAD", "Downloaded $fileName (${bytes.size} B)")
+                postMessage("Saved Page ${pageIndex + 1} JPG to Pictures/DL Resize (${ImageIoUtil.formatKb(bytes.size)})")
+            } else {
+                postMessage("Failed to save Page ${pageIndex + 1} JPG.")
+            }
+        }
+    }
+
+    fun downloadAllConvertedPdfPages() {
+        val ready = _pdfToJpg.value.pages.filter { it.status == PdfPageStatus.READY && it.jpegBytes != null }
+        if (ready.isEmpty()) {
+            postMessage("Convert at least one page before downloading.")
+            return
+        }
+        viewModelScope.launch {
+            var saved = 0
+            ready.forEach { page ->
+                val bytes = page.jpegBytes ?: return@forEach
+                if (!ImageIoUtil.isValidJpeg(bytes)) return@forEach
+                val fileName = page.exportFileName
+                    ?: ImageIoUtil.buildUniqueJpegFileName("DLResize_PDFtoJPG_p${page.pageIndex + 1}")
+                val uri = ImageIoUtil.saveToGallery(getApplication(), bytes, fileName, ImageIoUtil.MIME_JPEG)
+                if (uri != null) saved++
+            }
+            postMessage("Downloaded $saved of ${ready.size} JPG page${if (ready.size == 1) "" else "s"} to Pictures/DL Resize")
+        }
+    }
+
+    fun shareConvertedPdfPage(pageIndex: Int) {
+        val page = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex } ?: return
+        val file = page.exportFile ?: run {
+            postMessage("Convert page ${pageIndex + 1} first before sharing.")
+            return
+        }
+        shareFileWithFeedback(file, "Share PDF Page ${pageIndex + 1} (JPEG)")
+    }
+
+    fun sendPdfPageToPhotoEditing(pageIndex: Int): Boolean {
+        val bmp = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex }?.convertedBitmap ?: return false
+        viewModelScope.launch {
+            processDecodedForWorkbench(bmp, isPassportMode = false)
+        }
+        return true
+    }
+
+    fun sendPdfPageToSignatureCrop(pageIndex: Int): Boolean {
+        val bmp = _pdfToJpg.value.pages.firstOrNull { it.pageIndex == pageIndex }?.convertedBitmap ?: return false
+        viewModelScope.launch {
+            _signatureCrop.value = SignatureCropState(isProcessing = true, detectionSummary = "Detecting signature…")
+            processDecodedForSignatureCrop(bmp)
+        }
+        return true
+    }
+
+    fun resetPdfToJpg() {
+        PdfConverter.cleanupTempPdf(_pdfToJpg.value.tempPdfFile)
+        _pdfToJpg.value = PdfToJpgState(renderPreset = _pdfToJpg.value.renderPreset)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        PdfConverter.cleanupTempPdf(_pdfToJpg.value.tempPdfFile)
+        PdfConverter.cleanupTempPdf(_pendingPdf.value?.tempFile)
+    }
+
+    private fun setTargetProcessing(target: ImportTarget, processing: Boolean, message: String) {
+        when (target) {
+            ImportTarget.PHOTO_RESIZER -> _photoResizer.update {
+                it.copy(isProcessing = processing, statusMessage = message.ifEmpty { it.statusMessage }, errorMessage = null)
+            }
+            ImportTarget.PHOTO_EDITING -> _photoEditing.update {
+                it.copy(isProcessing = processing, detectionSummary = message.ifEmpty { it.detectionSummary }, errorMessage = null)
+            }
+            ImportTarget.PASSPORT_EDITOR -> _passportEditor.update {
+                it.copy(isProcessing = processing, detectionSummary = message.ifEmpty { it.detectionSummary }, errorMessage = null)
+            }
+            ImportTarget.SIGNATURE_CROP -> _signatureCrop.update {
+                it.copy(isProcessing = processing, detectionSummary = message.ifEmpty { it.detectionSummary }, errorMessage = null)
+            }
+            ImportTarget.SIGNATURE_RESIZER -> _signatureResizer.update {
+                it.copy(isProcessing = processing, statusMessage = message.ifEmpty { it.statusMessage }, errorMessage = null)
+            }
+            ImportTarget.PDF_TO_JPG -> _pdfToJpg.update {
+                it.copy(isLoadingDocument = processing, statusMessage = message.ifEmpty { it.statusMessage }, errorMessage = null)
+            }
+        }
+    }
+
+    private fun setTargetError(target: ImportTarget, message: String) {
+        when (target) {
+            ImportTarget.PHOTO_RESIZER -> _photoResizer.update { it.copy(isProcessing = false, errorMessage = message) }
+            ImportTarget.PHOTO_EDITING -> _photoEditing.update { it.copy(isProcessing = false, errorMessage = message) }
+            ImportTarget.PASSPORT_EDITOR -> _passportEditor.update { it.copy(isProcessing = false, errorMessage = message) }
+            ImportTarget.SIGNATURE_CROP -> _signatureCrop.update { it.copy(isProcessing = false, errorMessage = message) }
+            ImportTarget.SIGNATURE_RESIZER -> _signatureResizer.update { it.copy(isProcessing = false, errorMessage = message) }
+            ImportTarget.PDF_TO_JPG -> _pdfToJpg.update { it.copy(isLoadingDocument = false, isConverting = false, errorMessage = message) }
+        }
+    }
+
     fun loadPhotoForResizer(uri: Uri) {
         viewModelScope.launch {
             _photoResizer.value = SimpleResizeState(isProcessing = true, statusMessage = "Decoding image…")
@@ -307,7 +862,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val state = _photoResizer.value
         val bytes = state.outputBytes ?: return
         if (bytes.size >= ExactSizeCompressor.STRICT_MAX_BYTES || !ImageIoUtil.isValidJpeg(bytes)) {
-            postMessage("Cannot save: file must be a genuine JPEG strictly below 20 KB.")
+            postMessage("Cannot save: file must be a genuine JPEG strictly below 19 KB.")
             return
         }
         viewModelScope.launch {
@@ -345,36 +900,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun loadImageForWorkbench(uri: Uri, isPassportMode: Boolean) {
         val flow = workbenchFlow(isPassportMode)
         val tag = if (isPassportMode) "PASSPORT_EDITOR" else "PHOTO_EDITING"
-        val wfType = if (isPassportMode) WorkflowType.PASSPORT_EDITOR else WorkflowType.PHOTO_EDITING
-        val prefix = if (isPassportMode) "DLResize_Passport_420x525" else "DLResize_Edited_420x525"
 
         viewModelScope.launch {
             val bgColor = runCatching {
                 Color.parseColor(preferences.value.defaultBackgroundHex)
             }.getOrDefault(BackgroundRemover.STANDARD_ROYAL_BLUE)
+            val initialBgMatch = BackgroundMatchParams(bgColor = bgColor)
 
             flow.value = PassportWorkbenchState(
                 isProcessing = true,
                 showGrid = preferences.value.showGridByDefault,
                 backgroundColor = bgColor,
-                enforceStrict20Kb = isPassportMode,
+                bgMatch = initialBgMatch,
+                enforceStrict19Kb = isPassportMode,
                 detectionSummary = "Detecting person, face & shoulders on-device…"
             )
             val decoded = ImageIoUtil.decodeBitmapFromUri(getApplication(), uri, maxDimension = 1280)
             if (decoded == null) {
                 flow.value = PassportWorkbenchState(
-                    enforceStrict20Kb = isPassportMode,
+                    enforceStrict19Kb = isPassportMode,
                     errorMessage = "Could not load selected photograph."
                 )
                 repository.log("ERROR", tag, "Failed to decode source URI")
                 return@launch
             }
+            processDecodedForWorkbench(decoded, isPassportMode)
+        }
+    }
 
-            runCatching {
+    private suspend fun processDecodedForWorkbench(decoded: Bitmap, isPassportMode: Boolean) {
+        val flow = workbenchFlow(isPassportMode)
+        val tag = if (isPassportMode) "PASSPORT_EDITOR" else "PHOTO_EDITING"
+        val wfType = if (isPassportMode) WorkflowType.PASSPORT_EDITOR else WorkflowType.PHOTO_EDITING
+        val prefix = if (isPassportMode) "DLResize_Passport_420x525" else "DLResize_Edited_420x525"
+        val bgColor = runCatching {
+            Color.parseColor(preferences.value.defaultBackgroundHex)
+        }.getOrDefault(BackgroundRemover.STANDARD_ROYAL_BLUE)
+        val initialBgMatch = BackgroundMatchParams(bgColor = bgColor)
+
+        flow.value = PassportWorkbenchState(
+            isProcessing = true,
+            showGrid = preferences.value.showGridByDefault,
+            backgroundColor = bgColor,
+            bgMatch = initialBgMatch,
+            enforceStrict19Kb = isPassportMode,
+            detectionSummary = "Detecting person, face & shoulders on-device…"
+        )
+        runCatching {
                 val seg = BackgroundRemover.removeAndReplaceBackground(
                     source = decoded,
-                    backgroundColor = bgColor,
-                    edgeFeatherStrength = 0.72f
+                    params = initialBgMatch
                 )
                 val framing = PassportFramingDetector.detectPassportCrop(
                     source = decoded,
@@ -454,13 +1029,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isUnderLimit = underLimit,
                     backgroundColor = bgColor,
                     removeBackground = true,
-                    edgeFeather = 0.72f,
+                    bgMatch = initialBgMatch,
                     zoom = 1f,
                     offsetX = 0f,
                     offsetY = 0f,
                     showGrid = preferences.value.showGridByDefault,
                     enhancement = enhancement,
-                    enforceStrict20Kb = isPassportMode,
+                    enforceStrict19Kb = isPassportMode,
                     detectionSummary = framing.summary,
                     isProcessing = false,
                     exportFile = exportedFile,
@@ -491,14 +1066,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isUnderLimit = jpegBytes.size < ExactSizeCompressor.STRICT_MAX_BYTES,
                     removeBackground = false,
                     backgroundColor = bgColor,
-                    enforceStrict20Kb = isPassportMode,
+                    enforceStrict19Kb = isPassportMode,
                     detectionSummary = "On-device ML model unavailable — manual crop ready",
                     errorMessage = "Background segmentation error: ${err.localizedMessage ?: "unknown"}",
                     isProcessing = false
                 )
                 repository.log("ERROR", tag, "ML Kit error: ${err.message}")
             }
-        }
     }
 
     fun updateWorkbenchToggleBgRemoval(isPassportMode: Boolean, removeBg: Boolean) {
@@ -507,43 +1081,70 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateWorkbenchBackgroundColor(isPassportMode: Boolean, colorInt: Int) {
+        val st = workbenchFlow(isPassportMode).value
+        updateWorkbenchBgMatch(
+            isPassportMode = isPassportMode,
+            params = st.bgMatch.copy(bgColor = colorInt),
+            enableBgRemoval = true
+        )
+    }
+
+    fun updateWorkbenchBgMatch(
+        isPassportMode: Boolean,
+        params: BackgroundMatchParams,
+        enableBgRemoval: Boolean? = null
+    ) {
         val flow = workbenchFlow(isPassportMode)
         val st = flow.value
         val src = st.originalBitmap ?: return
         val mask = st.maskData ?: return
         viewModelScope.launch {
-            flow.update { it.copy(backgroundColor = colorInt, removeBackground = true) }
+            flow.update {
+                it.copy(
+                    backgroundColor = params.bgColor,
+                    bgMatch = params,
+                    removeBackground = enableBgRemoval ?: it.removeBackground
+                )
+            }
             val recomposited = BackgroundRemover.recomposite(
                 source = src,
                 mask = mask,
                 maskW = st.maskWidth,
                 maskH = st.maskHeight,
-                bgColor = colorInt,
-                featherStrength = st.edgeFeather
+                params = params
             )
             flow.update { it.copy(compositedBitmap = recomposited) }
             recomputeWorkbenchOutput(isPassportMode)
         }
     }
 
-    fun updateWorkbenchEdgeFeather(isPassportMode: Boolean, feather: Float) {
+    fun updateWorkbenchEdgeCrop(isPassportMode: Boolean, rect: NormalizedCropRect) {
         val flow = workbenchFlow(isPassportMode)
-        val st = flow.value
-        val src = st.originalBitmap ?: return
-        val mask = st.maskData ?: return
+        val safeLeft = rect.left.coerceIn(0f, 0.90f)
+        val safeTop = rect.top.coerceIn(0f, 0.90f)
+        val safeRight = rect.right.coerceIn((safeLeft + 0.08f).coerceAtMost(1f), 1f)
+        val safeBottom = rect.bottom.coerceIn((safeTop + 0.08f).coerceAtMost(1f), 1f)
+        val safeRect = NormalizedCropRect(
+            left = safeLeft,
+            top = safeTop,
+            right = safeRight,
+            bottom = safeBottom
+        )
+        flow.update { it.copy(activeCrop = safeRect) }
+        recomputeWorkbenchOutput(isPassportMode)
+    }
+
+    fun sendEditedPhotoToResizer(isPassportMode: Boolean): Boolean {
+        val st = workbenchFlow(isPassportMode).value
+        val editedBitmap = st.previewCroppedBitmap ?: st.finalOutputBitmap ?: return false
         viewModelScope.launch {
-            flow.update { it.copy(edgeFeather = feather) }
-            val recomposited = BackgroundRemover.recomposite(
-                source = src,
-                mask = mask,
-                maskW = st.maskWidth,
-                maskH = st.maskHeight,
-                bgColor = st.backgroundColor,
-                featherStrength = feather
+            _photoResizer.value = SimpleResizeState(
+                isProcessing = true,
+                statusMessage = "Resizing edited photo to 420 × 525 px (< 19 KB)…"
             )
-            flow.update { it.copy(compositedBitmap = recomposited) }
-            recomputeWorkbenchOutput(isPassportMode)
+            processPhotoResize(editedBitmap)
         }
+        return true
     }
 
     fun updateWorkbenchCrop(
@@ -620,8 +1221,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         workbenchFlow(isPassportMode).update { it.copy(showBefore = !it.showBefore) }
     }
 
-    fun toggleWorkbenchStrict20Kb(isPassportMode: Boolean, enabled: Boolean) {
-        workbenchFlow(isPassportMode).update { it.copy(enforceStrict20Kb = enabled) }
+    fun toggleWorkbenchStrict19Kb(isPassportMode: Boolean, enabled: Boolean) {
+        workbenchFlow(isPassportMode).update { it.copy(enforceStrict19Kb = enabled) }
         recomputeWorkbenchOutput(isPassportMode)
     }
 
@@ -643,7 +1244,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     backgroundFill = st.backgroundColor
                 )
                 val enhanced = ImageEnhancer.enhance(cropped, st.enhancement)
-                if (st.enforceStrict20Kb) {
+                if (st.enforceStrict19Kb) {
                     val comp = ExactSizeCompressor.compressStrictlyUnderLimit(enhanced)
                     Triple(enhanced, comp, null)
                 } else {
@@ -727,8 +1328,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             postMessage("Cannot save: invalid JPEG output.")
             return
         }
-        if (st.enforceStrict20Kb && bytes.size >= ExactSizeCompressor.STRICT_MAX_BYTES) {
-            postMessage("Cannot save: passport photo must be strictly below 20 KB.")
+        if (st.enforceStrict19Kb && bytes.size >= ExactSizeCompressor.STRICT_MAX_BYTES) {
+            postMessage("Cannot save: passport photo must be strictly below 19 KB.")
             return
         }
         val wfType = if (isPassportMode) WorkflowType.PASSPORT_EDITOR else WorkflowType.PHOTO_EDITING
@@ -795,7 +1396,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetWorkbench(isPassportMode: Boolean) {
         workbenchFlow(isPassportMode).value = PassportWorkbenchState(
             showGrid = preferences.value.showGridByDefault,
-            enforceStrict20Kb = isPassportMode
+            enforceStrict19Kb = isPassportMode
         )
     }
 
@@ -810,40 +1411,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _signatureCrop.value = SignatureCropState(errorMessage = "Could not decode signature image.")
                 return@launch
             }
-            val detected = SignatureProcessor.detectSignatureBounds(decoded)
-            val cropped = SignatureProcessor.cropSignature(decoded, detected.cropRect, cleanPaperBackground = true)
-            val jpegBytes = withContext(Dispatchers.Default) {
-                ImageIoUtil.encodeGenuineJpeg(cropped, quality = 94, backgroundColor = Color.WHITE)
-            }
-            val exportedFile = if (ImageIoUtil.isValidJpeg(jpegBytes)) {
-                persistExportRecord(
-                    workflowType = WorkflowType.SIGNATURE_CROP,
-                    prefix = "DLResize_Signature_Crop",
-                    bytes = jpegBytes,
-                    widthPx = cropped.width,
-                    heightPx = cropped.height,
-                    quality = 94,
-                    isUnderLimit = jpegBytes.size < ExactSizeCompressor.STRICT_MAX_BYTES,
-                    status = JobStatus.CROPPED,
-                    notes = "JPEG • Independent crop (not resized)"
-                )
-            } else null
+            processDecodedForSignatureCrop(decoded)
+        }
+    }
 
-            _signatureCrop.value = SignatureCropState(
-                originalBitmap = decoded,
-                cropRect = detected.cropRect,
-                croppedBitmap = cropped,
-                croppedJpegBytes = jpegBytes,
-                cleanPaper = true,
-                detectionSummary = detected.message,
-                exportFile = exportedFile,
-                exportFileName = exportedFile?.name,
-                isProcessing = false
+    private suspend fun processDecodedForSignatureCrop(decoded: Bitmap) {
+        val detected = SignatureProcessor.detectSignatureBounds(decoded)
+        val cropped = SignatureProcessor.cropSignature(decoded, detected.cropRect, cleanPaperBackground = true)
+        val jpegBytes = withContext(Dispatchers.Default) {
+            ImageIoUtil.encodeGenuineJpeg(cropped, quality = 94, backgroundColor = Color.WHITE)
+        }
+        val exportedFile = if (ImageIoUtil.isValidJpeg(jpegBytes)) {
+            persistExportRecord(
+                workflowType = WorkflowType.SIGNATURE_CROP,
+                prefix = "DLResize_Signature_Crop",
+                bytes = jpegBytes,
+                widthPx = cropped.width,
+                heightPx = cropped.height,
+                quality = 94,
+                isUnderLimit = jpegBytes.size < ExactSizeCompressor.STRICT_MAX_BYTES,
+                status = JobStatus.CROPPED,
+                notes = "JPEG • Independent crop (not resized)"
             )
-            repository.log("INFO", "SIGNATURE_CROP", "${detected.message} (${cropped.width}×${cropped.height} JPEG)")
-            if (exportedFile != null) {
-                postMessage("Added ${exportedFile.name} to Export folder")
-            }
+        } else null
+
+        _signatureCrop.value = SignatureCropState(
+            originalBitmap = decoded,
+            cropRect = detected.cropRect,
+            croppedBitmap = cropped,
+            croppedJpegBytes = jpegBytes,
+            cleanPaper = true,
+            detectionSummary = detected.message,
+            exportFile = exportedFile,
+            exportFileName = exportedFile?.name,
+            isProcessing = false
+        )
+        repository.log("INFO", "SIGNATURE_CROP", "${detected.message} (${cropped.width}×${cropped.height} JPEG)")
+        if (exportedFile != null) {
+            postMessage("Added ${exportedFile.name} to Export folder")
         }
     }
 
@@ -960,7 +1565,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // ------------------------------------------------------------------
-    // Workflow 4: Signature Resizer (512 × 128 px, JPEG strictly < 20 KB)
+    // Workflow 4: Signature Resizer (512 × 128 px, JPEG strictly < 19 KB)
     // ------------------------------------------------------------------
     fun loadSignatureForResizer(uri: Uri) {
         viewModelScope.launch {
@@ -1069,7 +1674,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val st = _signatureResizer.value
         val bytes = st.outputBytes ?: return
         if (bytes.size >= ExactSizeCompressor.STRICT_MAX_BYTES || !ImageIoUtil.isValidJpeg(bytes)) {
-            postMessage("Cannot save: signature must be a genuine JPEG strictly below 20 KB.")
+            postMessage("Cannot save: signature must be a genuine JPEG strictly below 19 KB.")
             return
         }
         viewModelScope.launch {

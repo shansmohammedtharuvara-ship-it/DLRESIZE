@@ -111,14 +111,21 @@ fun ExportScreen(
     }
 
     val filteredJobs = remember(exportedJobs, selectedCategory) {
-        if (selectedCategory == "ALL") exportedJobs
-        else exportedJobs.filter { it.workflowType == selectedCategory }
+        when (selectedCategory) {
+            "ALL" -> exportedJobs
+            "PHOTO_EDITING_PDF" -> exportedJobs.filter {
+                it.workflowType == WorkflowType.PHOTO_EDITING.name &&
+                    it.outputFileName.startsWith("DLResize_PDFtoJPG")
+            }
+            else -> exportedJobs.filter { it.workflowType == selectedCategory }
+        }
     }
 
     val categories = listOf(
         "ALL" to "All (${exportedJobs.size})",
         WorkflowType.PHOTO_RESIZER.name to "Photo Resizer",
         WorkflowType.PHOTO_EDITING.name to "Photo Editing",
+        "PHOTO_EDITING_PDF" to "Photo Editing → PDF to JPG",
         WorkflowType.SIGNATURE_CROP.name to "Signature Crop",
         WorkflowType.SIGNATURE_RESIZER.name to "Signature Resizer",
         WorkflowType.PASSPORT_EDITOR.name to "Passport Photo Editor"
@@ -304,7 +311,11 @@ private fun ExportItemCard(
     }
     val categoryLabel = when (job.workflowType) {
         WorkflowType.PHOTO_RESIZER.name -> "Photo Resizer"
-        WorkflowType.PHOTO_EDITING.name -> "Photo Editing"
+        WorkflowType.PHOTO_EDITING.name -> if (job.outputFileName.startsWith("DLResize_PDFtoJPG")) {
+            "Photo Editing → PDF to JPG"
+        } else {
+            "Photo Editing"
+        }
         WorkflowType.SIGNATURE_CROP.name -> "Signature Crop"
         WorkflowType.SIGNATURE_RESIZER.name -> "Signature Resizer"
         WorkflowType.PASSPORT_EDITOR.name -> "Passport Photo Editor"

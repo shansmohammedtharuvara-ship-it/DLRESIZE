@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
@@ -76,6 +77,7 @@ fun HomeScreen(
         HomeQuickChip("signature_crop", "Sig Crop", Icons.Default.Crop),
         HomeQuickChip("signature_resizer", "Sig Resizer", Icons.Default.Draw),
         HomeQuickChip("photo_editing", "BG & Crop", Icons.Default.AutoFixHigh),
+        HomeQuickChip("pdf_to_jpg", "PDF → JPG", Icons.Default.PictureAsPdf),
         HomeQuickChip("export", "Exports", Icons.Default.Storage)
     )
 
@@ -235,7 +237,7 @@ fun HomeScreen(
                 item {
                     StudioToolCard(
                         title = "Photo Resizer",
-                        subtitle = "Resize any photo to exactly 420 × 525 px and compress strictly below 20 KB.",
+                        subtitle = "Resize any photo to exactly 420 × 525 px and compress strictly below 19 KB.",
                         icon = Icons.Default.PhotoSizeSelectLarge,
                         badgeText = "420×525",
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -256,6 +258,19 @@ fun HomeScreen(
                         testTag = "card_photo_editing"
                     )
                 }
+                item {
+                    StudioToolCard(
+                        title = "PDF to JPG",
+                        subtitle = "Sub-option of Photo Editing • Multi-page readable PDF to genuine JPEG conversion.",
+                        icon = Icons.Default.PictureAsPdf,
+                        badgeText = "Sub-option",
+                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = { onNavigate("pdf_to_jpg") },
+                        testTag = "card_pdf_to_jpg",
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                }
             }
 
             if (filterMode == HomeFilterMode.ALL || filterMode == HomeFilterMode.SIGNATURE) {
@@ -274,7 +289,7 @@ fun HomeScreen(
                 item {
                     StudioToolCard(
                         title = "Signature Resizer",
-                        subtitle = "Upload a signature or use your crop output. Exact 512 × 128 px strictly below 20 KB.",
+                        subtitle = "Upload a signature or use your crop output. Exact 512 × 128 px strictly below 19 KB.",
                         icon = Icons.Default.Draw,
                         badgeText = "512×128",
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -289,9 +304,9 @@ fun HomeScreen(
                 item {
                     StudioToolCard(
                         title = "Passport Photo Editor",
-                        subtitle = "Complete workflow: royal blue BG, centered head, headroom, shoulders, 420×525 < 20 KB.",
+                        subtitle = "Complete workflow: royal blue BG, centered head, headroom, shoulders, 420×525 < 19 KB.",
                         icon = Icons.Default.Badge,
-                        badgeText = "< 20 KB",
+                        badgeText = "< 19 KB",
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = { onNavigate("passport_editor") },
@@ -304,7 +319,7 @@ fun HomeScreen(
                 item {
                     StudioToolCard(
                         title = "Database & Exports",
-                        subtitle = "$totalJobCount saved jobs ($verifiedCount verified < 20 KB). Local SQLite storage & logs.",
+                        subtitle = "$totalJobCount saved jobs ($verifiedCount verified < 19 KB). Local SQLite storage & logs.",
                         icon = Icons.Default.Storage,
                         badgeText = "SQLite",
                         iconContainerColor = Color(0xFF1F3834),

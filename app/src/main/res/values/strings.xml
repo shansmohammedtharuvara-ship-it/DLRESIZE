@@ -10,7 +10,7 @@
 
     <!-- Workflows -->
     <string name="wf_photo_resizer_title">Photo Resizer</string>
-    <string name="wf_photo_resizer_desc">Resize any photograph to exactly 420 × 525 px and compress strictly below 20 KB.</string>
+    <string name="wf_photo_resizer_desc">Resize any photograph to exactly 420 × 525 px and compress strictly below 19 KB.</string>
 
     <string name="wf_photo_editing_title">Photo Editing</string>
     <string name="wf_photo_editing_desc">Automatic background removal to royal blue, face &amp; shoulder passport cropping, and enhancement.</string>
@@ -19,10 +19,10 @@
     <string name="wf_signature_crop_desc">Detect and tightly crop handwritten signatures with manual corner adjustment and clean preview.</string>
 
     <string name="wf_signature_resizer_title">Signature Resizer</string>
-    <string name="wf_signature_resizer_desc">Resize a fresh or cropped signature to exactly 512 × 128 px strictly below 20 KB.</string>
+    <string name="wf_signature_resizer_desc">Resize a fresh or cropped signature to exactly 512 × 128 px strictly below 19 KB.</string>
 
     <string name="wf_passport_editor_title">Passport Photo Editor</string>
-    <string name="wf_passport_editor_desc">Complete passport workflow: BG removal, royal blue, auto alignment, enhancement, 420 × 525 px &lt; 20 KB.</string>
+    <string name="wf_passport_editor_desc">Complete passport workflow: BG removal, royal blue, auto alignment, enhancement, 420 × 525 px &lt; 19 KB.</string>
 
     <string name="wf_database_title">Database &amp; Exports</string>
     <string name="wf_database_desc">Local SQLite history, verified file-size logs, storage cleanup, and processing diagnostics.</string>

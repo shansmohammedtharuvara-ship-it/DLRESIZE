@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,13 +40,16 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Deblur
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,9 +73,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.processing.BackgroundMatchParams
 import com.example.processing.BackgroundRemover
 import com.example.processing.EnhancementParams
 import com.example.processing.ImageIoUtil
+import com.example.processing.NormalizedCropRect
+import com.example.processing.PdfConverter
 import com.example.ui.components.AmbientStudioHeader
 import com.example.ui.components.PassportGridOverlay
 import com.example.ui.components.PickImageWorkspace
@@ -91,18 +96,21 @@ fun PassportWorkbenchScreen(
     isPassportMode: Boolean,
     state: PassportWorkbenchState,
     onPickUri: (android.net.Uri) -> Unit,
+    onPickPdfDirect: ((android.net.Uri) -> Unit)? = null,
     onToggleBgRemoval: (Boolean) -> Unit,
     onSelectBgColor: (Int) -> Unit,
-    onEdgeFeatherChange: (Float) -> Unit,
+    onBgMatchChange: (BackgroundMatchParams) -> Unit,
     onCropChange: (zoom: Float?, offsetX: Float?, offsetY: Float?) -> Unit,
+    onEdgeCropChange: (NormalizedCropRect) -> Unit,
     onResetCrop: () -> Unit,
     onAutoAlign: () -> Unit,
     onEnhancementChange: (EnhancementParams) -> Unit,
     onToggleGrid: () -> Unit,
     onToggleBeforeAfter: () -> Unit,
-    onToggleStrict20Kb: (Boolean) -> Unit,
+    onToggleStrict19Kb: (Boolean) -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
+    onSendToResizer: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,18 +118,25 @@ fun PassportWorkbenchScreen(
     val tokens = LocalStudioTokens.current
     var activeTab by remember { mutableStateOf(0) } // 0 = BG & Crop, 1 = Enhance
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onPickUri(uri)
     }
-    val launchPicker = {
-        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            if (onPickPdfDirect != null) onPickPdfDirect(uri) else onPickUri(uri)
+        }
     }
+    val launchImagePicker = { imagePicker.launch(arrayOf("image/*")) }
+    val launchPdfPicker = { pdfPicker.launch(arrayOf(PdfConverter.MIME_PDF)) }
+    val launchCombinedPicker = { imagePicker.launch(PdfConverter.SUPPORTED_PICKER_MIMES) }
 
     val screenTitle = if (isPassportMode) "Passport Photo Editor" else "Photo Editing"
     val screenSubtitle = if (isPassportMode) {
-        "BG removal • Royal blue • Auto alignment • 420×525 < 20 KB"
+        "BG removal • Royal blue • Auto alignment • 420×525 < 19 KB"
     } else {
         "Background removal to royal blue & passport-style cropping"
     }
@@ -132,7 +147,8 @@ fun PassportWorkbenchScreen(
             subtitle = screenSubtitle,
             heroIcon = if (isPassportMode) Icons.Default.Badge else Icons.Default.AutoFixHigh,
             onBack = onBack,
-            onPickImage = launchPicker,
+            onPickImage = launchImagePicker,
+            onPickPdf = launchPdfPicker,
             modifier = modifier
         )
         return
@@ -164,7 +180,7 @@ fun PassportWorkbenchScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (isPassportMode) "420 × 525 px • Royal Blue • < 20 KB" else "BG Removal, Crop & Enhancement",
+                        text = if (isPassportMode) "420 × 525 px • Royal Blue • < 19 KB" else "BG Removal, Crop & Enhancement",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -183,7 +199,7 @@ fun PassportWorkbenchScreen(
                         tint = if (state.showBefore) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = launchPicker, modifier = Modifier.testTag("workbench_repick")) {
+                IconButton(onClick = launchCombinedPicker, modifier = Modifier.testTag("workbench_repick")) {
                     Icon(
                         imageVector = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Pick another photo",
@@ -204,7 +220,7 @@ fun PassportWorkbenchScreen(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Detecting person, face & shoulders on-device…",
+                        text = state.detectionSummary.ifBlank { "Detecting person, face & shoulders on-device…" },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -451,13 +467,83 @@ fun PassportWorkbenchScreen(
                             }
                         }
 
+                        val bg = state.bgMatch
+                        StudioLabeledSwitchRow(
+                            icon = Icons.Default.WbSunny,
+                            title = "Auto-Match Person Lighting",
+                            description = "Matches backdrop exposure & studio vignette to the subject",
+                            checked = bg.autoMatchPersonLighting,
+                            onCheckedChange = { onBgMatchChange(bg.copy(autoMatchPersonLighting = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "Edge Trim (Remove Halo)",
+                            icon = Icons.Default.Crop,
+                            value = bg.edgeTrim,
+                            valueRange = 0f..1f,
+                            formattedValue = "${(bg.edgeTrim * 100).roundToInt()}%",
+                            onValueChange = { onBgMatchChange(bg.copy(edgeTrim = it)) }
+                        )
                         StudioSliderCard(
                             label = "Edge Softness",
                             icon = Icons.Default.Deblur,
-                            value = state.edgeFeather,
+                            value = bg.edgeFeatherStrength,
                             valueRange = 0f..1f,
-                            formattedValue = "${(state.edgeFeather * 100).roundToInt()}%",
-                            onValueChange = onEdgeFeatherChange
+                            formattedValue = "${(bg.edgeFeatherStrength * 100).roundToInt()}%",
+                            onValueChange = { onBgMatchChange(bg.copy(edgeFeatherStrength = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "BG Exposure",
+                            icon = Icons.Default.Brightness6,
+                            value = bg.bgExposure,
+                            valueRange = -30f..30f,
+                            formattedValue = bg.bgExposure.roundToInt().toString(),
+                            onValueChange = { onBgMatchChange(bg.copy(bgExposure = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "BG Contrast",
+                            icon = Icons.Default.Contrast,
+                            value = bg.bgContrast,
+                            valueRange = -30f..30f,
+                            formattedValue = bg.bgContrast.roundToInt().toString(),
+                            onValueChange = { onBgMatchChange(bg.copy(bgContrast = it)) }
+                        )
+                    }
+
+                    val crop = state.activeCrop
+                    if (crop != null) {
+                        Text(
+                            text = "Direct Crop Bounds",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        StudioSliderCard(
+                            label = "Left Edge",
+                            value = crop.left,
+                            valueRange = 0f..0.85f,
+                            formattedValue = "${(crop.left * 100).roundToInt()}%",
+                            onValueChange = { onEdgeCropChange(crop.copy(left = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "Right Edge",
+                            value = crop.right,
+                            valueRange = 0.15f..1f,
+                            formattedValue = "${(crop.right * 100).roundToInt()}%",
+                            onValueChange = { onEdgeCropChange(crop.copy(right = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "Top Edge",
+                            value = crop.top,
+                            valueRange = 0f..0.85f,
+                            formattedValue = "${(crop.top * 100).roundToInt()}%",
+                            onValueChange = { onEdgeCropChange(crop.copy(top = it)) }
+                        )
+                        StudioSliderCard(
+                            label = "Bottom Edge",
+                            value = crop.bottom,
+                            valueRange = 0.15f..1f,
+                            formattedValue = "${(crop.bottom * 100).roundToInt()}%",
+                            onValueChange = { onEdgeCropChange(crop.copy(bottom = it)) }
                         )
                     }
 
@@ -487,7 +573,23 @@ fun PassportWorkbenchScreen(
                     // Enhancement tab (preserves facial identity & natural appearance)
                     val enh = state.enhancement
                     StudioSliderCard(
-                        label = "Brightness",
+                        label = "Exposure (EV)",
+                        icon = Icons.Default.WbSunny,
+                        value = enh.exposure,
+                        valueRange = -1.5f..1.5f,
+                        formattedValue = String.format(java.util.Locale.US, "%+.2f EV", enh.exposure),
+                        onValueChange = { onEnhancementChange(enh.copy(exposure = it)) }
+                    )
+                    StudioSliderCard(
+                        label = "Light Balance",
+                        icon = Icons.Default.Tune,
+                        value = enh.lightBalance,
+                        valueRange = -40f..40f,
+                        formattedValue = enh.lightBalance.roundToInt().toString(),
+                        onValueChange = { onEnhancementChange(enh.copy(lightBalance = it)) }
+                    )
+                    StudioSliderCard(
+                        label = "Brightness (Contrast-Safe)",
                         icon = Icons.Default.Brightness6,
                         value = enh.brightness,
                         valueRange = -40f..40f,
@@ -534,10 +636,10 @@ fun PassportWorkbenchScreen(
                     if (!isPassportMode) {
                         StudioLabeledSwitchRow(
                             icon = Icons.Default.Badge,
-                            title = "Compress Strictly Below 20 KB",
+                            title = "Compress Strictly Below 19 KB",
                             description = "Optional on Photo Editing; always on in Passport Editor",
-                            checked = state.enforceStrict20Kb,
-                            onCheckedChange = onToggleStrict20Kb
+                            checked = state.enforceStrict19Kb,
+                            onCheckedChange = onToggleStrict19Kb
                         )
                     }
                 }
@@ -548,7 +650,7 @@ fun PassportWorkbenchScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     val canSave = state.finalOutputBytes != null &&
-                        (!state.enforceStrict20Kb || state.isUnderLimit) &&
+                        (!state.enforceStrict19Kb || state.isUnderLimit) &&
                         !state.isExporting
                     Button(
                         onClick = onSave,
@@ -578,6 +680,27 @@ fun PassportWorkbenchScreen(
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Share JPEG", modifier = Modifier.size(18.dp))
                     }
+                }
+
+                FilledTonalButton(
+                    onClick = onSendToResizer,
+                    enabled = (state.previewCroppedBitmap ?: state.finalOutputBitmap) != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("workbench_send_to_resizer"),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PhotoSizeSelectLarge,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Send to Photo Resizer (420 × 525 px)",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 }
             }

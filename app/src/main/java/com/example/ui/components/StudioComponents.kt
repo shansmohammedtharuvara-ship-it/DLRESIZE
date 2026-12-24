@@ -28,11 +28,14 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -40,7 +43,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -256,6 +264,7 @@ fun StudioToolCard(
 /**
  * Spacious dark workspace empty state faithfully inspired by Reference 4 ("Resize and Convert").
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PickImageWorkspace(
     title: String,
@@ -264,10 +273,21 @@ fun PickImageWorkspace(
     onBack: () -> Unit,
     onPickImage: () -> Unit,
     modifier: Modifier = Modifier,
+    onPickPdf: (() -> Unit)? = null,
+    primaryButtonLabel: String = "Pick Image",
+    cardPromptText: String = "Pick image to start",
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null
 ) {
     val tokens = LocalStudioTokens.current
+    var showSourceSheet by remember { mutableStateOf(false) }
+    val onTriggerPick: () -> Unit = {
+        if (onPickPdf != null) {
+            showSourceSheet = true
+        } else {
+            onPickImage()
+        }
+    }
     val confettiColors = listOf(
         MaterialTheme.colorScheme.secondary,
         MaterialTheme.colorScheme.primary,
@@ -379,7 +399,7 @@ fun PickImageWorkspace(
                         .size(width = 216.dp, height = 216.dp)
                         .testTag("pick_image_card")
                         .clip(RoundedCornerShape(26.dp))
-                        .clickable(onClick = onPickImage),
+                        .clickable(onClick = onTriggerPick),
                     shape = RoundedCornerShape(26.dp),
                     color = tokens.cardSurface
                 ) {
@@ -406,11 +426,20 @@ fun PickImageWorkspace(
                         }
                         Spacer(Modifier.height(16.dp))
                         Text(
-                            text = "Pick image to start",
+                            text = cardPromptText,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center
                         )
+                        if (onPickPdf != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Includes PDF to JPG",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
 
@@ -439,9 +468,9 @@ fun PickImageWorkspace(
                 }
             }
 
-            // Bottom floating CTA pill ("Pick Image" — Reference 4)
+            // Bottom floating CTA pill ("Pick Image" — opens Image / PDF to JPG chooser when enabled)
             Button(
-                onClick = onPickImage,
+                onClick = onTriggerPick,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 28.dp)
@@ -461,8 +490,63 @@ fun PickImageWorkspace(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Pick Image",
+                    text = primaryButtonLabel,
                     style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+
+    if (showSourceSheet && onPickPdf != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSourceSheet = false },
+            sheetState = sheetState,
+            containerColor = tokens.cardSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Choose Source",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Pick an image directly or convert a readable PDF page to JPG first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                StudioToolCard(
+                    title = "Pick Image",
+                    subtitle = "Choose JPG, PNG, or WebP from your device",
+                    icon = Icons.Default.AddPhotoAlternate,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = {
+                        showSourceSheet = false
+                        onPickImage()
+                    },
+                    testTag = "source_sheet_pick_image"
+                )
+                StudioToolCard(
+                    title = "PDF to JPG",
+                    subtitle = "Read PDF clearly & convert to genuine JPEG before editing",
+                    icon = Icons.Default.PictureAsPdf,
+                    badgeText = "Convert",
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = {
+                        showSourceSheet = false
+                        onPickPdf()
+                    },
+                    testTag = "source_sheet_pdf_to_jpg"
                 )
             }
         }
@@ -500,7 +584,7 @@ fun VerificationBadge(
         ) {
             Icon(
                 imageVector = if (isUnderLimit) Icons.Default.Check else Icons.Default.ErrorOutline,
-                contentDescription = if (isUnderLimit) "Verified under 20 KB" else "Over limit",
+                contentDescription = if (isUnderLimit) "Verified under 19 KB" else "Over limit",
                 tint = contentColor,
                 modifier = Modifier.size(22.dp)
             )
@@ -512,7 +596,7 @@ fun VerificationBadge(
                 )
                 Text(
                     text = buildString {
-                        append(if (isUnderLimit) "Verified strictly below 20 KB" else "Exceeds 20 KB limit")
+                        append(if (isUnderLimit) "Verified strictly below 19 KB" else "Exceeds 19 KB limit")
                         if (quality != null) append(" • JPEG Q$quality")
                     },
                     style = MaterialTheme.typography.bodySmall,

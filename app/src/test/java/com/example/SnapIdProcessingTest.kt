@@ -5,9 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import com.example.processing.CompressionResult
+import com.example.processing.EnhancementParams
 import com.example.processing.ExactSizeCompressor
+import com.example.processing.ImageEnhancer
 import com.example.processing.ImageIoUtil
 import com.example.processing.PassportFramingDetector
+import com.example.processing.PdfConverter
 import com.example.processing.SignatureProcessor
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -23,7 +26,7 @@ import org.robolectric.annotation.Config
 class SnapIdProcessingTest {
 
     @Test
-    fun photoResizeAndCompression_producesGenuineJpeg420x525StrictlyUnder20Kb() {
+    fun photoResizeAndCompression_producesGenuineJpeg420x525StrictlyUnder19Kb() {
         val src = Bitmap.createBitmap(1000, 1200, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(src)
         canvas.drawColor(Color.parseColor("#0047AB"))
@@ -39,15 +42,16 @@ class SnapIdProcessingTest {
         val success = result as CompressionResult.Success
         assertEquals(420, success.widthPx)
         assertEquals(525, success.heightPx)
+        assertEquals(19 * 1024, ExactSizeCompressor.STRICT_MAX_BYTES)
         assertTrue(
-            "Output must be strictly < 20480 bytes, got ${success.sizeBytes}",
+            "Output must be strictly < 19456 bytes, got ${success.sizeBytes}",
             success.sizeBytes < ExactSizeCompressor.STRICT_MAX_BYTES
         )
         assertTrue("Output must be genuine JPEG bytes", ImageIoUtil.isValidJpeg(success.bytes))
     }
 
     @Test
-    fun signatureResizeAndCompression_producesGenuineJpeg512x128StrictlyUnder20Kb() {
+    fun signatureResizeAndCompression_producesGenuineJpeg512x128StrictlyUnder19Kb() {
         val src = Bitmap.createBitmap(600, 200, Bitmap.Config.ARGB_8888)
         src.eraseColor(Color.TRANSPARENT)
         for (x in 80..520) {
@@ -120,5 +124,65 @@ class SnapIdProcessingTest {
         assertTrue(adjusted.left >= 0f && adjusted.right <= 1f)
         assertTrue(adjusted.top >= 0f && adjusted.bottom <= 1f)
         assertTrue(adjusted.width > 0f && adjusted.height > 0f)
+    }
+
+    @Test
+    fun enhancement_brightnessAndLightBalancePreserveContrastAnchors() = runTest {
+        val src = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 24) {
+            for (x in 0 until 24) {
+                val color = when {
+                    x < 8 -> Color.BLACK
+                    x < 16 -> Color.rgb(120, 120, 120)
+                    else -> Color.WHITE
+                }
+                src.setPixel(x, y, color)
+            }
+        }
+
+        val enhanced = ImageEnhancer.enhance(
+            src,
+            EnhancementParams(
+                exposure = 0.2f,
+                lightBalance = 18f,
+                brightness = 28f,
+                contrast = 0f,
+                sharpness = 0f,
+                naturalSkinTone = false,
+                lightingCorrection = false,
+                colorCorrection = false
+            )
+        )
+
+        val darkLum = Color.red(enhanced.getPixel(4, 12))
+        val midLum = Color.red(enhanced.getPixel(12, 12))
+        val brightLum = Color.red(enhanced.getPixel(20, 12))
+
+        assertTrue("Deep black anchor should stay dark (got $darkLum)", darkLum <= 12)
+        assertTrue("Midtone should brighten significantly (got $midLum)", midLum > 140)
+        assertTrue("Bright white anchor should stay crisp (got $brightLum)", brightLum >= 245)
+    }
+
+    @Test
+    fun pdfMagicBytes_detectsPdfAndRejectsImages() {
+        val pdfHeader = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37) // "%PDF-1.7"
+        val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val jpgHeader = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+
+        assertTrue("Valid PDF header must be detected", PdfConverter.isPdfMagicBytes(pdfHeader))
+        assertFalse("PNG header must not be detected as PDF", PdfConverter.isPdfMagicBytes(pngHeader))
+        assertFalse("JPEG header must not be detected as PDF", PdfConverter.isPdfMagicBytes(jpgHeader))
+    }
+
+    @Test
+    fun pdfRenderDimensions_upscaleA4CrisplyAndPreserveAspect() {
+        // Standard A4 in points (72 DPI): 595 x 842
+        val (w, h) = PdfConverter.computeRenderDimensions(595, 842, targetMaxDim = 1600)
+        assertEquals(1600, h)
+        assertTrue("Width should preserve A4 ratio ~1131 (got $w)", w in 1125..1136)
+
+        val (capW, capH) = PdfConverter.computeRenderDimensions(10000, 5000, targetMaxDim = 8000)
+        assertEquals(4096, capW)
+        assertEquals(2048, capH)
     }
 }

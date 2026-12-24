@@ -31,7 +31,7 @@ sealed class CompressionResult {
 }
 
 object ExactSizeCompressor {
-    const val STRICT_MAX_BYTES = 20 * 1024 // 20,480 bytes — output MUST be strictly < 20480
+    const val STRICT_MAX_BYTES = 19 * 1024 // 19,456 bytes — output MUST be strictly < 19456
     const val PHOTO_WIDTH = 420
     const val PHOTO_HEIGHT = 525
     const val SIGNATURE_WIDTH = 512
@@ -153,7 +153,7 @@ object ExactSizeCompressor {
             )
         } else {
             CompressionResult.Failure(
-                reason = "Could not compress this image strictly below 20 KB without severe degradation. Smallest result was ${ImageIoUtil.formatKb(smallestSeen)}.",
+                reason = "Could not compress this image strictly below 19 KB without severe degradation. Smallest result was ${ImageIoUtil.formatKb(smallestSeen)}.",
                 smallestAttemptBytes = if (smallestSeen == Int.MAX_VALUE) 0 else smallestSeen
             )
         }

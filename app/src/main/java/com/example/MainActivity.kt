@@ -52,16 +52,19 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.PdfPagePickerDialog
 import com.example.ui.screens.DatabaseScreen
 import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeFilterMode
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PassportWorkbenchScreen
+import com.example.ui.screens.PdfToJpgScreen
 import com.example.ui.screens.PhotoResizerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SignatureCropScreen
 import com.example.ui.screens.SignatureResizerScreen
 import com.example.ui.theme.SnapIDStudioTheme
+import com.example.viewmodel.ImportTarget
 import com.example.viewmodel.StudioViewModel
 
 private data class TopTab(
@@ -108,12 +111,14 @@ private fun DLResizeApp(vm: StudioViewModel) {
     val storageStats by vm.storageStats.collectAsStateWithLifecycle()
     val latestSigCrop by vm.latestSignatureCrop.collectAsStateWithLifecycle()
     val snackbarMessage by vm.snackbarMessage.collectAsStateWithLifecycle()
+    val pendingPdf by vm.pendingPdf.collectAsStateWithLifecycle()
 
     val photoResizerState by vm.photoResizer.collectAsStateWithLifecycle()
     val photoEditingState by vm.photoEditing.collectAsStateWithLifecycle()
     val sigCropState by vm.signatureCrop.collectAsStateWithLifecycle()
     val sigResizerState by vm.signatureResizer.collectAsStateWithLifecycle()
     val passportEditorState by vm.passportEditor.collectAsStateWithLifecycle()
+    val pdfToJpgState by vm.pdfToJpg.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -278,7 +283,7 @@ private fun DLResizeApp(vm: StudioViewModel) {
                         composable("photo_resizer") {
                             PhotoResizerScreen(
                                 state = photoResizerState,
-                                onPickUri = { vm.loadPhotoForResizer(it) },
+                                onPickUri = { vm.importUriForTarget(it, ImportTarget.PHOTO_RESIZER) },
                                 onSave = { vm.savePhotoResizerExport() },
                                 onShare = { vm.shareCurrentPhotoResizer() },
                                 onReset = { vm.resetPhotoResizer() },
@@ -289,19 +294,31 @@ private fun DLResizeApp(vm: StudioViewModel) {
                             PassportWorkbenchScreen(
                                 isPassportMode = false,
                                 state = photoEditingState,
-                                onPickUri = { vm.loadImageForWorkbench(it, isPassportMode = false) },
+                                onPickUri = { uri ->
+                                    vm.importUriForTarget(uri, ImportTarget.PHOTO_EDITING)
+                                },
+                                onPickPdfDirect = { uri ->
+                                    vm.loadPdfIntoConverter(uri)
+                                    navigateTo("pdf_to_jpg")
+                                },
                                 onToggleBgRemoval = { vm.updateWorkbenchToggleBgRemoval(false, it) },
                                 onSelectBgColor = { vm.updateWorkbenchBackgroundColor(false, it) },
-                                onEdgeFeatherChange = { vm.updateWorkbenchEdgeFeather(false, it) },
+                                onBgMatchChange = { vm.updateWorkbenchBgMatch(false, it) },
                                 onCropChange = { z, x, y -> vm.updateWorkbenchCrop(false, z, x, y) },
+                                onEdgeCropChange = { vm.updateWorkbenchEdgeCrop(false, it) },
                                 onResetCrop = { vm.resetWorkbenchCrop(false) },
                                 onAutoAlign = { vm.autoAlignWorkbench(false) },
                                 onEnhancementChange = { vm.updateWorkbenchEnhancement(false, it) },
                                 onToggleGrid = { vm.toggleWorkbenchGrid(false) },
                                 onToggleBeforeAfter = { vm.toggleWorkbenchBeforeAfter(false) },
-                                onToggleStrict20Kb = { vm.toggleWorkbenchStrict20Kb(false, it) },
+                                onToggleStrict19Kb = { vm.toggleWorkbenchStrict19Kb(false, it) },
                                 onSave = { vm.saveWorkbenchExport(false) },
                                 onShare = { vm.shareCurrentWorkbench(false) },
+                                onSendToResizer = {
+                                    if (vm.sendEditedPhotoToResizer(false)) {
+                                        navigateTo("photo_resizer")
+                                    }
+                                },
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -309,26 +326,32 @@ private fun DLResizeApp(vm: StudioViewModel) {
                             PassportWorkbenchScreen(
                                 isPassportMode = true,
                                 state = passportEditorState,
-                                onPickUri = { vm.loadImageForWorkbench(it, isPassportMode = true) },
+                                onPickUri = { vm.importUriForTarget(it, ImportTarget.PASSPORT_EDITOR) },
                                 onToggleBgRemoval = { vm.updateWorkbenchToggleBgRemoval(true, it) },
                                 onSelectBgColor = { vm.updateWorkbenchBackgroundColor(true, it) },
-                                onEdgeFeatherChange = { vm.updateWorkbenchEdgeFeather(true, it) },
+                                onBgMatchChange = { vm.updateWorkbenchBgMatch(true, it) },
                                 onCropChange = { z, x, y -> vm.updateWorkbenchCrop(true, z, x, y) },
+                                onEdgeCropChange = { vm.updateWorkbenchEdgeCrop(true, it) },
                                 onResetCrop = { vm.resetWorkbenchCrop(true) },
                                 onAutoAlign = { vm.autoAlignWorkbench(true) },
                                 onEnhancementChange = { vm.updateWorkbenchEnhancement(true, it) },
                                 onToggleGrid = { vm.toggleWorkbenchGrid(true) },
                                 onToggleBeforeAfter = { vm.toggleWorkbenchBeforeAfter(true) },
-                                onToggleStrict20Kb = { vm.toggleWorkbenchStrict20Kb(true, it) },
+                                onToggleStrict19Kb = { vm.toggleWorkbenchStrict19Kb(true, it) },
                                 onSave = { vm.saveWorkbenchExport(true) },
                                 onShare = { vm.shareCurrentWorkbench(true) },
+                                onSendToResizer = {
+                                    if (vm.sendEditedPhotoToResizer(true)) {
+                                        navigateTo("photo_resizer")
+                                    }
+                                },
                                 onBack = { navController.popBackStack() }
                             )
                         }
                         composable("signature_crop") {
                             SignatureCropScreen(
                                 state = sigCropState,
-                                onPickUri = { vm.loadSignatureForCrop(it) },
+                                onPickUri = { vm.importUriForTarget(it, ImportTarget.SIGNATURE_CROP) },
                                 onAutoDetect = { vm.autoDetectSignatureCrop() },
                                 onUpdateCropRect = { vm.updateSignatureCropRect(it) },
                                 onToggleCleanPaper = { vm.toggleSignatureCleanPaper(it) },
@@ -346,12 +369,39 @@ private fun DLResizeApp(vm: StudioViewModel) {
                             SignatureResizerScreen(
                                 state = sigResizerState,
                                 hasLastCrop = latestSigCrop != null,
-                                onPickUri = { vm.loadSignatureForResizer(it) },
+                                onPickUri = { vm.importUriForTarget(it, ImportTarget.SIGNATURE_RESIZER) },
                                 onUseLastCrop = { vm.useLastSavedSignatureCrop() },
                                 onToggleAspectFit = { vm.toggleSignatureFillMode(it) },
                                 onSave = { vm.saveSignatureResizerExport() },
                                 onShare = { vm.shareCurrentSignatureResizer() },
                                 onReset = { vm.resetSignatureResizer() },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable("pdf_to_jpg") {
+                            PdfToJpgScreen(
+                                state = pdfToJpgState,
+                                onPickPdfUri = { vm.loadPdfIntoConverter(it) },
+                                onTogglePageSelected = { vm.togglePdfPageSelected(it) },
+                                onSetAllSelected = { vm.setAllPdfPagesSelected(it) },
+                                onSelectPreset = { vm.setPdfRenderPreset(it) },
+                                onConvertSelected = { vm.convertSelectedPdfPages() },
+                                onConvertAll = { vm.convertAllPdfPages() },
+                                onDownloadPage = { vm.downloadConvertedPdfPage(it) },
+                                onDownloadAll = { vm.downloadAllConvertedPdfPages() },
+                                onSharePage = { vm.shareConvertedPdfPage(it) },
+                                onOpenPreview = { vm.openPdfPagePreview(it) },
+                                onSendToPhotoEditing = { idx ->
+                                    if (vm.sendPdfPageToPhotoEditing(idx)) {
+                                        navigateTo("photo_editing")
+                                    }
+                                },
+                                onSendToSignatureCrop = { idx ->
+                                    if (vm.sendPdfPageToSignatureCrop(idx)) {
+                                        navigateTo("signature_crop")
+                                    }
+                                },
+                                onReset = { vm.resetPdfToJpg() },
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -374,6 +424,14 @@ private fun DLResizeApp(vm: StudioViewModel) {
                     }
                 }
             }
+        }
+
+        pendingPdf?.let { pending ->
+            PdfPagePickerDialog(
+                pending = pending,
+                onSelectPage = { vm.confirmPdfPageSelection(it) },
+                onDismiss = { vm.dismissPendingPdf() }
+            )
         }
     }
 }
